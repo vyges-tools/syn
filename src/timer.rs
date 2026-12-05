@@ -117,7 +117,7 @@ impl Timer {
             }
         }
         let values = vyges_est::sim::constant_pins_constrained(db, &liberty, &constraints).map_err(|e| format!("constant propagation: {e}"))?;
-        env.constants = vyges_rsz::env::constants_by_name(values);
+        env.constants = vyges_rsz::env::constants_by_name(values).into();
         let propagated = !s.propagated.is_empty();
         let mut g = Graph::build_with_pins(libs.scene_slice(0), &netlist, Some(&mpins))?;
         g.sdc = env;
