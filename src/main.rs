@@ -409,6 +409,13 @@ fn synthesize(args: &[String]) -> ExitCode {
         eprintln!("vyges-syn synthesize: needs -o OUT.v");
         return ExitCode::from(2);
     };
+    // The netlist is written from the database the LEFs build: without them the whole synthesis
+    // would run only to fail at the export (SYN-0033), so refuse before it starts.
+    if lefs.is_empty() {
+        events::input("synthesize needs the technology and cell LEFs (--lef TECH --lef CELLS): \
+                       the netlist is written from the database they build");
+        return ExitCode::from(2);
+    }
     // After every library is read, as `set_dont_use` follows `read_liberty`.
     let mut withheld = 0;
     for p in &dont_use {
@@ -419,7 +426,7 @@ fn synthesize(args: &[String]) -> ExitCode {
         withheld += n;
     }
     if !dont_use.is_empty() {
-        events::step("synthesize", &format!("{withheld} library cell(s) withheld by --dont-use"));
+        events::withheld(withheld, dont_use.len());
     }
     let mut db = vyges_opendb::Db::new();
     for lef in &lefs {
@@ -460,7 +467,7 @@ fn synthesize(args: &[String]) -> ExitCode {
         events::input(&format!("cannot write {out}: {e}"));
         return ExitCode::from(2);
     }
-    events::step("synthesize", &format!("wrote {out}"));
+    events::output(&out);
     ExitCode::SUCCESS
 }
 
@@ -853,6 +860,27 @@ mod tests {
             assert!(a["role"].is_string() && a["from_arg"].as_str().is_some_and(|f| props.contains_key(f)), "{a}");
         }
         assert!(!d["consumes"].as_array().unwrap().is_empty());
+    }
+
+    /// Without LEFs the netlist cannot be written (SYN-0033 at the export): refused as a usage
+    /// error before anything is elaborated. Before 2026-12-06 a design ran the whole synthesis
+    /// first and failed at the end (exit 1).
+    #[test]
+    fn synthesize_without_lefs_is_refused_before_it_starts() {
+        let dir = std::env::temp_dir().join(format!("vyges-syn-nolef-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sv = dir.join("t.sv");
+        std::fs::write(&sv, "module t(input a, output y); assign y = ~a; endmodule\n").unwrap();
+        let lib = dir.join("t.lib");
+        std::fs::write(&lib, "library (t) {\n  cell (INV) { area : 1; pin (A) { direction : input; } \
+                              pin (Y) { direction : output; function : \"!A\"; } }\n}\n").unwrap();
+        let out = dir.join("t.v");
+        let args: Vec<String> = ["synthesize", "--liberty", lib.to_str().unwrap(), "-o",
+                                 out.to_str().unwrap(), sv.to_str().unwrap(), "--top", "t"]
+            .iter().map(|s| s.to_string()).collect();
+        assert_eq!(run(&args), ExitCode::from(2));
+        assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

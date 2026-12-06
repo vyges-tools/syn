@@ -215,6 +215,20 @@ fn build_default_inputs(mt: &MapTarget) -> Vec<Net> {
     inputs
 }
 
+/// The design's name for a net, `name` or `name[k]`, from the first name instance that carries
+/// it; `None` when no name does (a register the design left unnamed).
+fn register_name(g: &Graph, net: Net) -> Option<String> {
+    let mut it = g.instances();
+    while let Some(id) = it.next(g) {
+        let Kind::Name(n) = &g.inst(id).kind else { continue };
+        if let Some(k) = n.value.iter().position(|b| *b == net) {
+            let bit = n.from as usize + k;
+            return Some(if n.is_vector { format!("{}[{bit}]", n.name) } else { n.name.clone() });
+        }
+    }
+    None
+}
+
 fn pol(has: bool, polarity: bool) -> &'static str {
     match (has, polarity) {
         (false, _) => "none",
@@ -257,6 +271,9 @@ pub fn map_sequentials(g: &mut Graph, libs: &Libraries) -> Result<(), ElabError>
                 .into_iter()
                 .find_map(|f| classes.get(&f).map(|t| (f, t)));
             let Some((key, mt)) = found else {
+                // the reference's line names a bit; the trail names the register, when it has one
+                let q = g.output(id)[i];
+                crate::events::unmapped_register(register_name(g, q).as_deref(), i);
                 return Err(ElabError {
                     code: 13,
                     message: format!(
@@ -314,7 +331,7 @@ pub fn map_sequentials(g: &mut Graph, libs: &Libraries) -> Result<(), ElabError>
 mod tests {
     use super::*;
     use crate::ir::eval::{all_values, Eval};
-    use crate::ir::instance::Dff;
+    use crate::ir::instance::{Dff, NameInst};
     use crate::ir::ControlNet;
 
     /// A flip-flop cell: clock `ck` ("CK" or "!CK"), an optional clear and preset expression, the
@@ -406,6 +423,37 @@ mod tests {
             let v = if data == Net::ONE { Trit::One } else { Trit::Zero };
             assert_eq!(e.output("q"), [v], "data {data:?}: Q after one edge");
         }
+    }
+
+    /// SYN-0013 keeps the reference's line (a bit index); the trail names the register from the
+    /// design's name instance, `name[k]` for a vector bit counted from its `from` (the first
+    /// heddle -> Loom synthesis run, 2026-12-06: "Dff bit 1" in a 6,700-cell design).
+    #[test]
+    fn an_unmapped_register_bit_is_named() {
+        let lib = library("unmapped", &[ff("DP", "CK", None, None, "IQ")]);
+        let mut g = Graph::new();
+        let ck = g.add(Kind::Input("ck".into(), 1))[0];
+        let s = g.add(Kind::Input("s".into(), 1))[0];
+        let d = g.add(Kind::Input("d".into(), 2));
+        let q = g.add(Kind::Dff(Box::new(Dff {
+            data: d.clone(),
+            clock: ControlNet::with_polarity(ck, true),
+            clear: ControlNet::with_polarity(s, false),
+            reset: ControlNet::ZERO,
+            enable: ControlNet::ONE,
+            init_value: vec![Trit::Undef; 2],
+            reset_value: vec![Trit::Undef; 2],
+            clear_value: vec![Trit::One; 2],
+        })));
+        g.add(Kind::Name(Box::new(NameInst { name: "u_x.state_q".into(), value: q.clone(), from: 4, to: 5,
+                                    tentative: false, is_vector: true })));
+        g.add(Kind::Output("q".into(), q.clone()));
+        assert_eq!(register_name(&g, q[1]).as_deref(), Some("u_x.state_q[5]"));
+        assert_eq!(register_name(&g, d[0]), None, "an input bit no name instance carries");
+        let e = map_sequentials(&mut g, &lib).expect_err("no flop with a set");
+        assert_eq!(e.code, 13);
+        assert!(e.message.starts_with("mapSequentials: no matching flip-flop cell for Dff bit 0"),
+                "the reference's line, unchanged: {}", e.message);
     }
 
     /// The mapped flip-flop behaves as the register on every input sequence: each register shape

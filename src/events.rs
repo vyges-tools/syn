@@ -13,6 +13,9 @@
 //! | `SYN-REFUSED` | the command, or an option of it, is not implemented in this build (exit 3) |
 //! | `SYN-STEP` | one step of a command, at `debug` — the trail `-v` turns on |
 //! | `SYN-DONT-USE` | a `--dont-use` pattern matched no library cell, at `warn` (the run goes on) |
+//! | `SYN-UNMAPPED` | a register bit no library flip-flop fits, by its design name (SYN-0013), at `error` |
+//! | `SYN-WITHHELD` | how many library cells `--dont-use` withheld, at `info` |
+//! | `SYN-OUTPUT` | a netlist written, its path, at `info` |
 //! | `SYN-DONE` | one invocation finished; its command, status and exit code |
 //!
 //! ⛔ **`SYN-DONE` is emitted for EVERY invocation of a command, whatever the outcome.** A run
@@ -40,6 +43,31 @@ pub fn dont_use_unmatched(pattern: &str) {
             .with_code("SYN-DONT-USE")
             .with_objects(vec![format!("pattern:{pattern}")]),
     );
+}
+
+/// A register bit no library flip-flop fits: the reference's SYN-0013 line names only the bit's
+/// index, so the trail names the register (`None`: the design left it unnamed).
+pub fn unmapped_register(name: Option<&str>, bit: usize) {
+    let what = name.map_or_else(|| format!("an unnamed register (bit {bit})"), str::to_string);
+    let mut objects = vec![format!("bit:{bit}")];
+    if let Some(n) = name {
+        objects.insert(0, format!("register:{n}"));
+    }
+    emit(&Event::new(TOOL, Severity::Error, format!("no library flip-flop fits {what}"))
+        .with_code("SYN-UNMAPPED").with_objects(objects));
+}
+
+/// How many library cells `--dont-use` withheld from mapping.
+pub fn withheld(cells: usize, patterns: usize) {
+    emit(&Event::new(TOOL, Severity::Info,
+                     format!("--dont-use withheld {cells} library cell(s) ({patterns} pattern(s))"))
+        .with_code("SYN-WITHHELD").with_objects(vec![format!("cells:{cells}")]));
+}
+
+/// A netlist written.
+pub fn output(path: &str) {
+    emit(&Event::new(TOOL, Severity::Info, format!("wrote {path}"))
+        .with_code("SYN-OUTPUT").with_objects(vec![format!("file:{path}")]));
 }
 
 /// One step of a command, at `debug`.
