@@ -28,7 +28,7 @@ serde_json = { version = "1", features = ["unbounded_depth"] }
 vyges-events = { git = "https://github.com/vyges-tools/events", branch = "main", default-features = false }
 
 # slang + the sv-elab frontend, pinned and statically linked (Bazel), behind a backend callback.
-vyges-slang-lib = { git = "https://github.com/vyges-tools/slang-lib", branch = "main" }
+vyges-slang-lib = { git = "https://github.com/vyges-tools/slang-lib", branch = "repin-b6cfa691" }
 
 # ABC, in process: the AIG round trips.
 vyges-abc-lib = { git = "https://github.com/vyges-tools/abc-lib", branch = "main" }
