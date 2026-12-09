@@ -30,3 +30,30 @@ fn a_flop_with_asynchronous_set_and_clear_is_refused_with_96() {
         other => panic!("expected error 96, got {:?}", other.map(|g| g.dump())),
     }
 }
+
+// Rule (sv-elab 2026-11-24 `GraphBuilder::Biop`, which folds constant operators before the backend is
+// asked, as the reference relies on from OpenROAD b6cfa691): an addition with any x bit in a constant
+// operand folds to all x (not bit by bit), and `===` compares x bits as values. Reference dump of these
+// two modules: `output "y" XXXX` and `output "y" 1`.
+#[test]
+fn constant_operators_fold_in_the_frontend() {
+    let xadd = "module top(output logic [3:0] y);\n  logic [3:0] t;\n  always_comb begin t = 4'b00x1; y = t + 4'd1; end\nendmodule\n";
+    let dump = elaborate(xadd, "top").unwrap().dump();
+    assert!(dump.contains("output \"y\" XXXX"), "{dump}");
+    let ceq = "module top(output logic y);\n  logic [1:0] t;\n  always_comb begin t = 2'b0x; y = (t === 2'b0x); end\nendmodule\n";
+    let dump = elaborate(ceq, "top").unwrap().dump();
+    assert!(dump.contains("output \"y\" 1"), "{dump}");
+}
+
+// Rule (OpenROAD b6cfa691 `driver.cc`: `diag::setup_messages` right after the frontend's options):
+// the frontend's own diagnostics carry their severities, so an unsupported construct stops the
+// elaboration with a report instead of being dropped. Reference: three asynchronous load branches
+// and a `fork` in a clocked block each fail (`Elaboration failed`).
+#[test]
+fn frontend_diagnostics_stop_the_elaboration() {
+    let three = "module top(input clk, a, b, c, d, output logic q);\n  always_ff @(posedge clk or posedge a or posedge b or posedge c)\n    if (a) q <= 1'b0; else if (b) q <= 1'b1; else if (c) q <= 1'b0; else q <= d;\nendmodule\n";
+    let fork = "module top(input clk, x, output reg y);\n  always @(posedge clk) begin fork y <= x; join end\nendmodule\n";
+    for src in [three, fork] {
+        assert_eq!(elaborate(src, "top").err(), Some(Failed::Reported), "{src}");
+    }
+}
