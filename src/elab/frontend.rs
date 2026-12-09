@@ -133,6 +133,7 @@ impl Frontend {
                 none(b.instantiate_blackbox(cell_type, ports))
             }
             Call::DualEdgeAldff { .. } => none(b.add_dual_edge_aldff()),
+            Call::Dffsre { .. } => none(b.add_dffsre()),
             Call::Dff { clk, d, q, clk_polarity, .. } => none(b.add_dff(&nets(clk), &nets(d), &nets(q), clk_polarity)),
             Call::Dffe { clk, en, d, q, clk_polarity, en_polarity, .. } => {
                 none(b.add_dffe(&nets(clk), &nets(en), &nets(d), &nets(q), clk_polarity, en_polarity))

@@ -607,6 +607,12 @@ impl Backend {
         err(95, "Memories are unsupported")
     }
 
+    /// A flop with an asynchronous set and an asynchronous clear (sv-elab 2026-11-24 infers them):
+    /// refused, as the reference refuses it.
+    pub fn add_dffsre(&mut self) -> Result<(), ElabError> {
+        err(96, "Flops with asynchronous set/reset are unsupported")
+    }
+
     pub fn add_dual_edge_aldff(&mut self) -> Result<(), ElabError> {
         err(72, "Flops with a dual-edge asynchronous load are unsupported")
     }
@@ -762,5 +768,15 @@ mod tests {
         assert_eq!(b.add_write_port().unwrap_err().code, 94);
         assert_eq!(b.add_memory_init().unwrap_err().code, 95);
         assert_eq!(b.add_instance().unwrap_err().code, 97);
+    }
+
+    // Rule (reference `syn/src/elab/backend_builder.cc` at OpenROAD b6cfa691): `add_dffsre`, a flop
+    // with both an asynchronous set and an asynchronous clear, is refused with 96 and the text
+    // "Flops with asynchronous set/reset are unsupported" (witness: the pin's `sv_elaborate` on such a
+    // flop prints `[ERROR SYN-0096]` with that text).
+    #[test]
+    fn a_set_reset_flop_is_refused_with_96() {
+        let e = Backend::new().add_dffsre().unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (96, "Flops with asynchronous set/reset are unsupported"));
     }
 }
