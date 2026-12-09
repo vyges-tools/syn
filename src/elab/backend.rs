@@ -187,10 +187,11 @@ impl Backend {
                 let ext = extend_to(&a, a_signed, y_width);
                 Ok(self.not(ext))
             }
-            // Reductions: a chain of two-input cells, least significant bit first.
+            // Reductions: a chain of two-input cells, least significant bit first. Over no bits the
+            // result is one constant-0 bit, whatever the operator and the result width.
             BitwiseAnd | BitwiseOr | BitwiseXor | BitwiseNand | BitwiseNor | BitwiseXnor => {
                 if a.is_empty() {
-                    return Ok(vec![Net::UNDEF]);
+                    return Ok(vec![Net::ZERO]);
                 }
                 let gate = match op {
                     BitwiseAnd | BitwiseNand => BinOp::And,
@@ -697,6 +698,18 @@ mod tests {
         assert_eq!(ops(&b, "not"), 1, "{}", b.graph.dump());
         b.unop(UnaryOp::BitwiseOr, konst(5, 4), false, 1).unwrap();
         assert_eq!(ops(&b, "or"), 3, "{}", b.graph.dump());
+    }
+
+    // Rule (reference `syn/src/elab/backend_builder.cc` at OpenROAD b6cfa691): a reduction operator
+    // (`&`, `|`, `^` and their negations) over an empty operand returns ONE constant-0 bit, not x,
+    // and is not widened to the result width. (sv-elab 2026-11-24 folds an empty operand itself
+    // before asking, so this is the backend's answer when one does arrive.)
+    #[test]
+    fn a_reduction_of_no_bits_is_one_zero_bit() {
+        let mut b = Backend::new();
+        for op in [UnaryOp::BitwiseAnd, UnaryOp::BitwiseOr, UnaryOp::BitwiseXor, UnaryOp::BitwiseNand, UnaryOp::BitwiseNor, UnaryOp::BitwiseXnor] {
+            assert_eq!(b.unop(op, Vec::new(), false, 4).unwrap(), vec![Net::ZERO], "{op:?}");
+        }
     }
 
     #[test]
