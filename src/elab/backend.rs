@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The graph builder the SystemVerilog frontend drives: one method per node kind it asks for.
 //!
-//! Values are bundles of nets, least significant first. Operators with only constant operands are
-//! folded here instead of built; the rest become graph cells. Signals are created as buffers of
+//! Values are bundles of nets, least significant first. Every operator becomes a graph cell, constant
+//! operands included: the frontend folds constant operators before it asks (sv-elab 2026-11-24,
+//! `GraphBuilder::Unop`/`Biop`), and the passes fold what is left. Signals are created as buffers of
 //! undefined bits (placeholders) and wired to their drivers later with `connect`.
 
 use crate::ir::constant as k;
@@ -135,10 +136,6 @@ fn widen(v: &mut Bundle, signed: bool, w: u64) {
     }
 }
 
-fn fold_or(c: &[Trit]) -> Trit {
-    c[1..].iter().fold(c[0], |acc, &t| k::or(acc, t))
-}
-
 pub struct Backend {
     pub graph: Graph,
 }
@@ -170,42 +167,6 @@ impl Backend {
         use UnaryOp::*;
         if y_width == 0 {
             return Ok(Vec::new());
-        }
-        if is_const(&a) {
-            let ac = to_const(&a);
-            let ext = extend_const(&ac, a_signed, y_width);
-            match op {
-                Plus => return Ok(from_const(&ext)),
-                Minus => {
-                    let n = k::adc(&k::c_not(&ext), &vec![Trit::Zero; y_width as usize], Trit::One);
-                    return Ok(from_const(&n[..y_width as usize]));
-                }
-                BitwiseNot => return Ok(from_const(&k::c_not(&ext))),
-                BitwiseAnd | BitwiseOr | BitwiseXor | BitwiseNand | BitwiseNor | BitwiseXnor => {
-                    if ac.is_empty() {
-                        return Ok(from_const(&vec![Trit::Undef; y_width as usize]));
-                    }
-                    let mut r = ac[0];
-                    for &t in &ac[1..] {
-                        r = match op {
-                            BitwiseAnd | BitwiseNand => k::and(r, t),
-                            BitwiseOr | BitwiseNor => k::or(r, t),
-                            _ => k::xor(r, t),
-                        };
-                    }
-                    if matches!(op, BitwiseNand | BitwiseNor | BitwiseXnor) {
-                        r = k::not(r);
-                    }
-                    return Ok(from_const(&extend_const(&[r], false, y_width)));
-                }
-                LogicalNot => {
-                    if ac.is_empty() {
-                        return Ok(from_const(&extend_const(&[Trit::One], false, y_width)));
-                    }
-                    return Ok(from_const(&extend_const(&[k::not(fold_or(&ac))], false, y_width)));
-                }
-                Other => {}
-            }
         }
         match op {
             // Identity; widened when the result is wider, never cut.
@@ -265,11 +226,6 @@ impl Backend {
 
     pub fn biop(&mut self, op: BinaryOp, a: Bundle, b: Bundle, a_signed: bool, b_signed: bool, y_width: u64) -> R {
         use BinaryOp::*;
-        if is_const(&a) && is_const(&b) {
-            if let Some(v) = Self::fold(op, &to_const(&a), &to_const(&b), a_signed, b_signed, y_width) {
-                return Ok(from_const(&v));
-            }
-        }
         let (mut a, mut b) = (a, b);
         let both_signed = a_signed && b_signed;
         let y = y_width;
@@ -379,13 +335,20 @@ impl Backend {
         Ok(r)
     }
 
-    /// Both operands constant: the folded result, or none for an operator not folded here.
     /// `a ** b` as the reference maps it. sv-elab folds a constant expression before it reaches a
     /// backend (`EvalContext::operator()`), and hands any other `**` on as a `$pow` cell; Yosys
     /// (`opt_expr`, 0.68) rewrites a `$pow` whose base is a constant power of two 2^k, unsigned or
     /// positive, and whose exponent is unsigned, as `1 << (k * b)` (k = 1: `1 << b`), and its techmap
     /// refuses every other `$pow` (`_90_pow`: `_TECHMAP_FAIL_`). Refused here the same way.
+    ///
+    /// ⛔ DIVERGENCE (register: the run-time `**`, user decision 2026-11-20): the reference `syn`
+    /// refuses every `**` that reaches its backend (SYN-0071), constant operands included (the
+    /// frontend's constant folding has no case for it). Both operands constant still fold here, as
+    /// slang folds a constant `**` (`fold_power`): the one constant fold this backend keeps.
     fn power(&mut self, a: Bundle, b: Bundle, a_signed: bool, b_signed: bool, y: u64) -> R {
+        if is_const(&a) && is_const(&b) {
+            return Ok(from_const(&Self::fold_power(&to_const(&a), &to_const(&b), a_signed, b_signed, y)));
+        }
         if !is_const(&a) || b_signed {
             return err(71, "Unsupported power: only a constant power-of-two base with an unsigned exponent is mapped (as the reference maps it)");
         }
@@ -418,28 +381,28 @@ impl Backend {
     /// all-x, `0**b` 0; `a**0` and `1**b` are 1; a signed `-1` gives -1 for an odd `b`, else 1; any
     /// other `a` to a negative `b` is 0; otherwise `a^b` kept to `y` bits (a negative `a` included:
     /// slang negates, raises and re-negates, which is the same two's-complement product).
-    fn fold_power(ac: &[Trit], bc: &[Trit], a_signed: bool, b_signed: bool, y: u64) -> Option<Vec<Trit>> {
+    fn fold_power(ac: &[Trit], bc: &[Trit], a_signed: bool, b_signed: bool, y: u64) -> Vec<Trit> {
         let yu = y as usize;
         let fill = |t: Trit| vec![t; yu];
         let int = |v: u64| extend_const(&[if v == 1 { Trit::One } else { Trit::Zero }], false, y);
         if ac.iter().chain(bc).any(|&t| t == Trit::Undef) {
-            return Some(fill(Trit::Undef));
+            return fill(Trit::Undef);
         }
         let a = extend_const(ac, a_signed, y);
         let zero = |c: &[Trit]| c.iter().all(|&t| t == Trit::Zero);
         let b_neg = b_signed && bc.last() == Some(&Trit::One);
         let b_odd = bc.first() == Some(&Trit::One);
         if zero(&a) {
-            return Some(if zero(bc) { int(1) } else if b_neg { fill(Trit::Undef) } else { int(0) });
+            return if zero(bc) { int(1) } else if b_neg { fill(Trit::Undef) } else { int(0) };
         }
         if zero(bc) || a.iter().skip(1).all(|&t| t == Trit::Zero) {
-            return Some(int(1));
+            return int(1);
         }
         if a_signed && a.iter().all(|&t| t == Trit::One) {
-            return Some(if b_odd { fill(Trit::One) } else { int(1) });
+            return if b_odd { fill(Trit::One) } else { int(1) };
         }
         if b_neg {
-            return Some(int(0));
+            return int(0);
         }
         let mut r = int(1);
         // Square-and-multiply over b's bits, most significant first; every product kept to y bits.
@@ -449,39 +412,7 @@ impl Backend {
                 r = k::mul(&r, &a)[..yu].to_vec();
             }
         }
-        Some(r)
-    }
-
-    fn fold(op: BinaryOp, ac: &[Trit], bc: &[Trit], a_signed: bool, b_signed: bool, y: u64) -> Option<Vec<Trit>> {
-        use BinaryOp::*;
-        let ext = extend_const;
-        let w = ac.len().max(bc.len()) as u64;
-        let both = a_signed && b_signed;
-        let bit = |t: Trit| extend_const(&[t], false, y);
-        let lt = |x: &[Trit], z: &[Trit]| if both { k::slt(x, z) } else { k::ult(x, z) };
-        Some(match op {
-            BinaryAnd => k::c_and(&ext(ac, a_signed, y), &ext(bc, b_signed, y)),
-            BinaryOr => k::c_or(&ext(ac, a_signed, y), &ext(bc, b_signed, y)),
-            BinaryXor => k::c_xor(&ext(ac, a_signed, y), &ext(bc, b_signed, y)),
-            BinaryXnor => k::c_not(&k::c_xor(&ext(ac, a_signed, y), &ext(bc, b_signed, y))),
-            Add => k::adc(&ext(ac, a_signed, y), &ext(bc, b_signed, y), Trit::Zero)[..y as usize].to_vec(),
-            Subtract => k::adc(&ext(ac, a_signed, y), &k::c_not(&ext(bc, b_signed, y)), Trit::One)[..y as usize].to_vec(),
-            Multiply => k::mul(&ext(ac, a_signed, y), &ext(bc, b_signed, y)),
-            Equality | CaseEquality => bit(k::eq(&ext(ac, a_signed, w), &ext(bc, b_signed, w))),
-            Inequality | CaseInequality => bit(k::not(k::eq(&ext(ac, a_signed, w), &ext(bc, b_signed, w)))),
-            LessThan => bit(lt(&ext(ac, a_signed, w), &ext(bc, b_signed, w))),
-            LessThanEqual => bit(k::not(lt(&ext(bc, b_signed, w), &ext(ac, a_signed, w)))),
-            GreaterThan => bit(lt(&ext(bc, b_signed, w), &ext(ac, a_signed, w))),
-            GreaterThanEqual => bit(k::not(lt(&ext(ac, a_signed, w), &ext(bc, b_signed, w)))),
-            LogicalAnd => bit(k::and(fold_or(ac), fold_or(bc))),
-            LogicalOr => bit(k::or(fold_or(ac), fold_or(bc))),
-            LogicalShiftLeft | ArithmeticShiftLeft => k::shl(&ext(ac, a_signed, y), bc, 1),
-            LogicalShiftRight => k::ushr(&ext(ac, a_signed, y), bc, 1),
-            ArithmeticShiftRight if a_signed => k::sshr(&ext(ac, a_signed, y), bc, 1),
-            ArithmeticShiftRight => k::ushr(&ext(ac, a_signed, y), bc, 1),
-            Power => return Self::fold_power(ac, bc, a_signed, b_signed, y),
-            _ => return None,
-        })
+        r
     }
 
     /// The frontend selects `a` on 0; the cell selects its first operand on 1: swapped.
@@ -742,6 +673,30 @@ mod tests {
         assert_eq!(b.biop(Power, e.clone(), konst(2, 32), false, false, 16).unwrap_err().code, 71);
         assert_eq!(b.biop(Power, konst(2, 32), e.clone(), true, true, 16).unwrap_err().code, 71);
         assert_eq!(b.biop(Power, konst(8, 4), e, true, false, 16).unwrap_err().code, 71);
+    }
+
+    // Rule (reference `syn/src/elab/backend_builder.cc` at OpenROAD b6cfa691, sv-elab 2026-11-24): the
+    // backend no longer folds an operator whose operands are all constant; that folding moved into the
+    // frontend (`GraphBuilder::Unop`/`Biop` fold before they ask the backend, with their own rules for
+    // x bits), so a request that still reaches the backend with constant operands is built as a cell
+    // like any other and the passes fold it. `**` is the exception: see `power` (a divergence).
+    #[test]
+    fn operators_with_constant_operands_are_cells_not_folded_here() {
+        use BinaryOp::*;
+        let mut b = Backend::new();
+        let y = b.biop(Add, konst(1, 4), konst(2, 4), false, false, 4).unwrap();
+        assert_eq!(y.len(), 4);
+        assert_ne!(y, konst(3, 4), "folded in the backend");
+        assert_eq!(ops(&b, "adc"), 1, "{}", b.graph.dump());
+        b.biop(BinaryAnd, konst(5, 4), konst(3, 4), false, false, 4).unwrap();
+        assert_eq!(ops(&b, "and"), 1, "{}", b.graph.dump());
+        b.biop(Equality, konst(5, 4), konst(5, 4), false, false, 1).unwrap();
+        assert_eq!(ops(&b, "eq"), 1, "{}", b.graph.dump());
+        let n = b.unop(UnaryOp::BitwiseNot, konst(5, 4), false, 4).unwrap();
+        assert_ne!(n, konst(10, 4), "folded in the backend");
+        assert_eq!(ops(&b, "not"), 1, "{}", b.graph.dump());
+        b.unop(UnaryOp::BitwiseOr, konst(5, 4), false, 1).unwrap();
+        assert_eq!(ops(&b, "or"), 3, "{}", b.graph.dump());
     }
 
     #[test]
