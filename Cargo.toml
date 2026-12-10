@@ -34,19 +34,19 @@ vyges-slang-lib = { git = "https://github.com/vyges-tools/slang-lib", branch = "
 vyges-abc-lib = { git = "https://github.com/vyges-tools/abc-lib", branch = "main" }
 
 # Liberty: the library cells a design instantiates.
-vyges-loom = { git = "https://github.com/vyges-tools/loom.git", branch = "main" }
+vyges-loom = { git = "https://github.com/vyges-tools/loom.git", branch = "repin-b6cfa691" }
 
 # Liberty timing arcs and gate tables: the resynthesis delay estimates.
-vyges-sta = { git = "https://github.com/vyges-tools/sta.git", branch = "main" }
+vyges-sta = { git = "https://github.com/vyges-tools/sta.git", branch = "repin-b6cfa691" }
 
 # The design database the mapped netlist is exported into, and its Verilog writer.
-vyges-opendb = { git = "https://github.com/vyges-tools/opendb.git", branch = "main" }
+vyges-opendb = { git = "https://github.com/vyges-tools/opendb.git", branch = "repin-b6cfa691" }
 
 # The timer `acd_resynth` asks, as `restructure` builds it: the netlist over the database (grt),
 # the libraries, constraints and buffer target slews (rsz), the logic constants (est).
-vyges-rsz = { git = "https://github.com/vyges-tools/rsz.git", branch = "main", features = ["cli"] }
-vyges-grt = { git = "https://github.com/vyges-tools/grt.git", branch = "main", default-features = false, features = ["odb"] }
-vyges-est = { git = "https://github.com/vyges-tools/est.git", branch = "main", features = ["odb"] }
+vyges-rsz = { git = "https://github.com/vyges-tools/rsz.git", branch = "repin-b6cfa691", features = ["cli"] }
+vyges-grt = { git = "https://github.com/vyges-tools/grt.git", branch = "repin-b6cfa691", default-features = false, features = ["odb"] }
+vyges-est = { git = "https://github.com/vyges-tools/est.git", branch = "repin-b6cfa691", features = ["odb"] }
 
 # The binary's allocator on Linux: the TCMalloc the reference links for all of its code (BUILD.bazel
 # `malloc = @tcmalloc`), at its version. The crate is empty elsewhere, where the reference keeps the
