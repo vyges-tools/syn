@@ -516,7 +516,7 @@ dependencies = [
 [[package]]
 name = "vyges-layout"
 version = "0.1.56"
-source = "git+https://github.com/vyges-tools/layout?branch=main#a8c141d3f6e335d2cef032d1a7d8e4ebb924c3d7"
+source = "git+https://github.com/vyges-tools/layout?branch=main#33d9931fcc63637e2d276a4597d45da38f3f2be3"
 dependencies = [
  "miniz_oxide 0.8.9",
  "vyges-geom",
