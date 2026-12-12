@@ -194,6 +194,48 @@ pub fn split_args(args: &[String]) -> Vec<String> {
     args.join(" ").split_whitespace().map(str::to_string).collect()
 }
 
+/// The slang words for a compile of our own beside the elaboration (`procedures`, `hierarchy`,
+/// `ranges` read slang's design JSON): the elaboration's words, unknown modules (library cells)
+/// allowed, and the options the frontend adds before it compiles (sv-elab `fixup_options`), so
+/// both compiles read the same design:
+/// - `SYNTHESIS=1` defined (`FORMAL=1` instead under `--formal`; neither under
+///   `--no-synthesis-define`), translate-off formats for the six pragma spellings (unless
+///   `--no-default-translate-off-format`);
+/// - a default time scale of `1ns/1ns` when none is given: without it, a design whose files only
+///   partly set `` `timescale `` (OpenTitan's prims beside IPs that include a timescale header)
+///   is an error to slang, though the elaboration accepts it.
+pub fn side_compile_words(args: &[String]) -> Vec<String> {
+    let mut words = split_args(args);
+    let has = |w: &[String], flag: &str| w.iter().any(|x| x == flag || x.starts_with(&format!("{flag}=")));
+    if !has(&words, "--ignore-unknown-modules") {
+        words.push("--ignore-unknown-modules".to_string());
+    }
+    if has(&words, "--formal") {
+        words.extend(["-D".to_string(), "FORMAL=1".to_string()]);
+    } else if !has(&words, "--no-synthesis-define") {
+        words.extend(["-D".to_string(), "SYNTHESIS=1".to_string()]);
+    }
+    if !has(&words, "--no-default-translate-off-format") {
+        for f in TRANSLATE_OFF_FORMATS {
+            words.extend(["--translate-off-format".to_string(), f.to_string()]);
+        }
+    }
+    if !has(&words, "--timescale") {
+        words.extend(["--timescale".to_string(), "1ns/1ns".to_string()]);
+    }
+    words
+}
+
+/// The translate-off formats the frontend adds (sv-elab `fixup_options`), in its order.
+const TRANSLATE_OFF_FORMATS: [&str; 6] = [
+    "pragma,synthesis_off,synthesis_on",
+    "pragma,translate_off,translate_on",
+    "synopsys,synthesis_off,synthesis_on",
+    "synopsys,translate_off,translate_on",
+    "synthesis,translate_off,translate_on",
+    "xilinx,translate_off,translate_on",
+];
+
 /// Elaborates the design the slang arguments name: the top instance's graph, as the frontend
 /// built it (no pass run over it).
 pub fn elaborate(args: &[String], blackboxes: &[fe::BlackboxCell]) -> Result<Graph, Failed> {

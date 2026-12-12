@@ -49,10 +49,7 @@ pub struct Boundaries {
 /// not define (a library cell) is not elaborated, so it is not an error here. Err: slang rejected
 /// the arguments or reported an error (its report).
 pub fn instance_boundaries(args: &[String]) -> Result<Boundaries, String> {
-    let mut words = super::frontend::split_args(args);
-    if !words.iter().any(|w| w == "--ignore-unknown-modules") {
-        words.push("--ignore-unknown-modules".to_string());
-    }
+    let words = super::frontend::side_compile_words(args);
     let mut c = vyges_slang_lib::compile(&words).map_err(|e| e.to_string())?;
     if c.status() != vyges_slang_lib::Status::Ok || c.error_count() > 0 {
         return Err(c.report().trim().to_string());
