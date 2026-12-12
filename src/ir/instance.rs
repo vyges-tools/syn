@@ -149,6 +149,19 @@ pub struct LibPort {
     pub function: Option<String>,
 }
 
+impl LibPort {
+    /// The name of bit `j` of a bus, bit 0 being the least significant: counted from the bus's
+    /// last index toward its first. None for any other port.
+    ///
+    /// DIVERGENCE D8: the reference counts from the first index. The elaborator hands a port's bits
+    /// least significant first, and a Liberty bus `[31:0]` (or `[0:31]`) has its most significant bit
+    /// at its first index, so there every bus pin of a hard macro gets the bits reversed.
+    pub fn bus_bit_name(&self, j: i64) -> Option<String> {
+        let (from, to) = self.bus?;
+        Some(format!("{}[{}]", self.name, if from < to { to - j } else { to + j }))
+    }
+}
+
 /// A cell's one `ff` or `latch` group, as written.
 #[derive(Clone, Debug)]
 pub struct LibSeq {

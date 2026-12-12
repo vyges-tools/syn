@@ -38,14 +38,10 @@ fn collect_net_names(g: &Graph) -> Vec<String> {
     net_names
 }
 
-/// A port's pin names, lowest bit first: a bus's bits from its first index toward its last.
+/// A port's pin names, least significant bit first ([`LibPort::bus_bit_name`](crate::ir::instance::LibPort::bus_bit_name)).
 fn pin_names(port: &crate::ir::instance::LibPort) -> Vec<String> {
-    match port.bus {
-        Some((from, to)) if port.is_bus => (0..port.size as i64)
-            .map(|j| format!("{}[{}]", port.name, if from < to { from + j } else { from - j }))
-            .collect(),
-        _ => (0..port.size).map(|_| port.name.clone()).collect(),
-    }
+    let bus_bit = |j| if port.is_bus { port.bus_bit_name(j as i64) } else { None };
+    (0..port.size).map(|j| bus_bit(j).unwrap_or_else(|| port.name.clone())).collect()
 }
 
 struct Export<'a> {
@@ -248,12 +244,13 @@ mod tests {
         }
     }
 
-    // Rule: a bus pin's bit j is the bus's first index plus j counting up, or minus j counting
-    // down; a scalar pin is its name.
+    // Rule (Verilog: a connection joins the most significant bits; a range's first index is its most
+    // significant): bit j of the value is at the bus's LAST index plus j on a descending range, minus
+    // j on an ascending one; a scalar pin is its name. The reference counts from the first (D8).
     #[test]
-    fn bus_pins_count_from_the_first_index() {
+    fn bus_pins_count_from_the_last_index() {
         assert_eq!(pin_names(&port("A", 1, None)), ["A"]);
-        assert_eq!(pin_names(&port("D", 3, Some((0, 2)))), ["D[0]", "D[1]", "D[2]"]);
-        assert_eq!(pin_names(&port("D", 2, Some((3, 2)))), ["D[3]", "D[2]"]);
+        assert_eq!(pin_names(&port("D", 3, Some((0, 2)))), ["D[2]", "D[1]", "D[0]"]);
+        assert_eq!(pin_names(&port("D", 2, Some((3, 2)))), ["D[2]", "D[3]"]);
     }
 }

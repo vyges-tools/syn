@@ -63,13 +63,12 @@ fn lib_cell(c: &vyges_loom::liberty::Cell) -> LibCell {
     }
 }
 
-/// One bit of a port: its name, and the name of that bit (a bus bit is `bus[index]`, counting
-/// from the bus's first index toward its last).
+/// A port's bit names, least significant first ([`LibPort::bus_bit_name`]).
 fn port_bits(p: &LibPort) -> Vec<String> {
-    match p.bus {
-        Some((from, to)) => (0..p.size as i64).map(|j| format!("{}[{}]", p.name, if from <= to { from + j } else { from - j })).collect(),
-        None => vec![p.name.clone()],
+    if p.bus.is_none() {
+        return vec![p.name.clone()];
     }
+    (0..p.size as i64).filter_map(|j| p.bus_bit_name(j)).collect()
 }
 
 /// The reference's `computeCellDeps`: for each output bit of the cell's `Target` layout, the
