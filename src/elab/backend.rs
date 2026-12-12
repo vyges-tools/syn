@@ -6,6 +6,8 @@
 //! `GraphBuilder::Unop`/`Biop`), and the passes fold what is left. Signals are created as buffers of
 //! undefined bits (placeholders) and wired to their drivers later with `connect`.
 
+use std::collections::HashMap;
+
 use crate::ir::constant as k;
 use crate::ir::instance::{Dff, NameInst, OtherPort, PortDirection};
 use crate::ir::net::{is_const, Bundle, ControlNet, Net, Trit};
@@ -153,6 +155,8 @@ pub struct Backend {
     pub module: String,
     /// The instances in this graph the frontend did not dissolve, in request order.
     pub kept: Vec<KeptInstance>,
+    /// Each negation made here, result to operand (both of the result's width).
+    negated: HashMap<Bundle, Bundle>,
 }
 
 impl Default for Backend {
@@ -163,7 +167,7 @@ impl Default for Backend {
 
 impl Backend {
     pub fn new() -> Self {
-        Backend { graph: Graph::new(), module: String::new(), kept: Vec::new() }
+        Backend { graph: Graph::new(), module: String::new(), kept: Vec::new(), negated: HashMap::new() }
     }
 
     fn add(&mut self, kind: Kind) -> Bundle {
@@ -194,9 +198,11 @@ impl Backend {
             // Two's complement: ~a + 1 over the widened operand.
             Minus => {
                 let ext = extend_to(&a, a_signed, y_width);
-                let inv = self.not(ext);
+                let inv = self.not(ext.clone());
                 let sum = self.add(Kind::Adc(inv, vec![Net::ZERO; y_width as usize], Net::ONE));
-                Ok(sum[..y_width as usize].to_vec())
+                let r = sum[..y_width as usize].to_vec();
+                self.negated.insert(r.clone(), ext);
+                Ok(r)
             }
             BitwiseNot => {
                 let ext = extend_to(&a, a_signed, y_width);
@@ -436,19 +442,44 @@ impl Backend {
         Ok(self.add(Kind::Mux(s, b, a)))
     }
 
-    fn shift_right(&mut self, op: ShiftOp, a: Bundle, s: Bundle, width: u64) -> R {
+    /// Bits `s .. s + width` of `a`, by a right shift; a signed negative `s` is a left shift by `-s`.
+    ///
+    /// DIVERGENCE D7: the reference drops `s_signed` and shifts right by the bit pattern. The
+    /// frontend writes a variable index or part select as a shift by the NEGATED index
+    /// (`AddressingResolver::shift_up_bitwise`), so there every write but the one at index 0 landed
+    /// nowhere. Bits that come from outside `a` are the op's fill on a right shift, 0 on a left one
+    /// (for `xshr` a legal choice: they are undefined).
+    fn shift_right(&mut self, op: ShiftOp, a: Bundle, s: Bundle, s_signed: bool, width: u64) -> R {
         let w = (width as usize).max(a.len()) as u64;
         let a = zero_extend(&a, w);
-        let r = self.add(Kind::Shift(op, a, s, 1));
-        Ok(r[..width as usize].to_vec())
+        let sign = if s_signed { s.last().copied().unwrap_or(Net::ZERO) } else { Net::ZERO };
+        if sign == Net::ZERO {
+            let r = self.add(Kind::Shift(op, a, s, 1));
+            return Ok(r[..width as usize].to_vec());
+        }
+        // -s: the value this module negated to make s, when it did, instead of a second negation.
+        let up = match self.negated.get(&s) {
+            Some(x) => x.clone(),
+            None => {
+                let n = s.len() as u64;
+                self.unop(UnaryOp::Minus, s.clone(), true, n)?
+            }
+        };
+        let left = self.add(Kind::Shift(ShiftOp::Shl, a.clone(), up.clone(), 1))[..width as usize].to_vec();
+        // An index that is never negative: s <= 0, and a shift by 0 is the same either way.
+        if up.last() == Some(&Net::ZERO) {
+            return Ok(left);
+        }
+        let right = self.add(Kind::Shift(op, a, s, 1))[..width as usize].to_vec();
+        self.mux(right, left, sign)
     }
 
-    pub fn shift(&mut self, a: Bundle, s: Bundle, _s_signed: bool, width: u64) -> R {
-        self.shift_right(ShiftOp::UShr, a, s, width)
+    pub fn shift(&mut self, a: Bundle, s: Bundle, s_signed: bool, width: u64) -> R {
+        self.shift_right(ShiftOp::UShr, a, s, s_signed, width)
     }
 
-    pub fn shiftx(&mut self, a: Bundle, s: Bundle, _s_signed: bool, width: u64) -> R {
-        self.shift_right(ShiftOp::XShr, a, s, width)
+    pub fn shiftx(&mut self, a: Bundle, s: Bundle, s_signed: bool, width: u64) -> R {
+        self.shift_right(ShiftOp::XShr, a, s, s_signed, width)
     }
 
     /// `a` placed in slot `s` of `2^|s|` slots: a left shift by `s` times `|a|`.
@@ -651,6 +682,118 @@ mod tests {
     }
     fn ops(b: &Backend, op: &str) -> usize {
         b.graph.dump().lines().filter(|l| l.contains(&format!(" {op} "))).count()
+    }
+
+    // Rule (sv-elab `AddressingResolver::shift_up_bitwise` / `shift_down_bitwise`, which pass a signed
+    // amount, negated for a write; Yosys `$shift` / `$shiftx` with B_SIGNED): bit i of the result is
+    // bit i + s of `a`, for s of either sign, and 0 (`shift`) or undefined (`shiftx`) from outside it.
+    // The reference drops the sign (D7). Every amount, given directly and as a negation.
+    #[test]
+    fn a_signed_shift_amount_moves_bits_either_way() {
+        use crate::ir::eval::Eval;
+        use crate::ir::Trit;
+        const A: u64 = 0b1011_0010_0110;
+        for (negated, undefined, width) in [(false, false, 12), (true, false, 12), (false, true, 12), (true, true, 9), (false, false, 16)] {
+            let mut b = Backend::new();
+            let (a, x) = (b.add(Kind::Input("a".into(), 12)), b.add(Kind::Input("x".into(), 5)));
+            let s = if negated { b.unop(UnaryOp::Minus, x, true, 5).unwrap() } else { x };
+            let y = if undefined { b.shiftx(a, s, true, width) } else { b.shift(a, s, true, width) }.unwrap();
+            assert_eq!(y.len(), width as usize);
+            b.add(Kind::Output("y".into(), y));
+            let mut e = Eval::new(&b.graph);
+            e.set_input_u64("a", 12, A);
+            for v in 0..32u64 {
+                e.set_input_u64("x", 5, v);
+                let signed = if v >= 16 { v as i64 - 32 } else { v as i64 };
+                // -(-16) in 5 bits is -16 again: the pattern the shift is given
+                let amount = if negated && signed != -16 { -signed } else { signed };
+                for (i, got) in e.output("y").into_iter().enumerate() {
+                    let from = i as i64 + amount;
+                    let want = (0..12).contains(&from).then(|| (A >> from) & 1 == 1);
+                    match want {
+                        Some(w) => assert_eq!(got, if w { Trit::One } else { Trit::Zero }, "x={v} bit {i} negated={negated}"),
+                        None if undefined => {}
+                        None => assert_eq!(got, Trit::Zero, "x={v} bit {i} from outside, negated={negated}"),
+                    }
+                }
+            }
+        }
+    }
+
+    // Rule (as above): source-level index forms against the language: a variable index or part
+    // select, written and read, up and down, on descending and ascending ranges and on array
+    // elements; a write outside the vector changes nothing. Found by equivalence checking
+    // OpenTitan's `prim_trivium` (`state_seed[state_idx_q * PartialSeedWidth +: PartialSeedWidth]`).
+    #[test]
+    fn variable_index_writes_and_reads_follow_the_language() {
+        use crate::ir::eval::Eval;
+        use crate::ir::Trit;
+        const SRC: &str = "\
+module t(input logic [3:0] i, input logic [3:0] s, input logic [12:0] q, input logic [3:14] r,
+         output logic [12:0] up, dn, one, off, output logic [3:14] asc, output logic [3:14] ascp,
+         output logic [3:0] rup, output logic rasc, output logic [2:0][3:0] arr, output logic [0:2][3:0] arra);
+  always_comb begin up = q; up[i * 4 +: 4] = s; end
+  always_comb begin dn = q; dn[i -: 4] = s; end
+  always_comb begin one = q; one[i] = s[0]; end
+  always_comb begin off = q; off[i - 4'd3] = s[1]; end
+  always_comb begin asc = r; asc[i] = s[0]; end
+  always_comb begin ascp = r; ascp[i +: 4] = s; end
+  assign rup = q[i +: 4];
+  assign rasc = r[i];
+  always_comb begin arr = q[11:0]; arr[i[1:0]] = s; end
+  always_comb begin arra = q[11:0]; arra[i[1:0]] = s; end
+endmodule
+";
+        let dir = std::env::temp_dir().join(format!("vyges-syn-index-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("t.sv");
+        std::fs::write(&src, SRC).unwrap();
+        let args = [src.to_string_lossy().into_owned(), "--top".into(), "t".into()];
+        let g = crate::synthesis::elaborate(&args, &crate::library::Libraries::default(), &Default::default()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut e = Eval::new(&g);
+        let bit = |v: u64, k: i64| (v >> k) & 1 == 1;
+        for (q, r) in [(0x0a5c, 0x3c6u64), (0x15a3, 0xc39)] {
+            for i in 0..16i64 {
+                for s in 0..16u64 {
+                    e.set_input_u64("q", 13, q);
+                    e.set_input_u64("r", 12, r);
+                    e.set_input_u64("i", 4, i as u64);
+                    e.set_input_u64("s", 4, s);
+                    // (port, width, base value, the written bit offsets, least significant first)
+                    let asc = |k: i64| 14 - k; // offset of element k of a [3:14] vector
+                    let writes: [(&str, i64, u64, Vec<i64>, u64); 8] = [
+                        ("up", 13, q, (0..4).map(|k| i * 4 + k).collect(), s),
+                        ("dn", 13, q, (0..4).map(|k| i - 3 + k).collect(), s),
+                        ("one", 13, q, vec![i], s & 1),
+                        ("off", 13, q, vec![(i - 3).rem_euclid(16)], (s >> 1) & 1),
+                        ("asc", 12, r, vec![asc(i)], s & 1),
+                        ("ascp", 12, r, (0..4).map(|k| asc(i + 3) + k).collect(), s),
+                        ("arr", 12, q & 0xfff, (0..4).map(|k| (i & 3) * 4 + k).collect(), s),
+                        ("arra", 12, q & 0xfff, (0..4).map(|k| (2 - (i & 3)) * 4 + k).collect(), s),
+                    ];
+                    for (port, width, base, at, v) in writes {
+                        let mut want: Vec<bool> = (0..width).map(|k| bit(base, k)).collect();
+                        for (k, &o) in at.iter().enumerate() {
+                            if (0..width).contains(&o) {
+                                want[o as usize] = bit(v, k as i64);
+                            }
+                        }
+                        let want: Vec<Trit> = want.into_iter().map(|b| if b { Trit::One } else { Trit::Zero }).collect();
+                        assert_eq!(e.output(port), want, "{port} at i={i} s={s:#x} q={q:#x} r={r:#x}");
+                    }
+                    // reads: undefined from outside, so only the bits inside are checked
+                    for (k, got) in e.output("rup").into_iter().enumerate() {
+                        if i + (k as i64) < 13 {
+                            assert_eq!(got == Trit::One, bit(q, i + k as i64), "rup[{k}] at {i}");
+                        }
+                    }
+                    if (3..=14).contains(&i) {
+                        assert_eq!(e.output("rasc")[0] == Trit::One, bit(r, asc(i)), "rasc at {i}");
+                    }
+                }
+            }
+        }
     }
 
     // Rule (sv-elab `EvalContext::operator()` + Yosys `opt_expr`, 0.68, as ORFS runs them): sv-elab
