@@ -4,5 +4,6 @@
 pub mod backend;
 pub mod frontend;
 pub mod hierarchy;
+pub mod inline;
 pub mod procedures;
 pub mod ranges;

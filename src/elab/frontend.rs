@@ -3,13 +3,29 @@
 //!
 //! The frontend asks for one node at a time; each request goes to the [`Backend`] of the graph it
 //! names. Graph 0 is the top instance's and is the result; the frontend starts others for
-//! instances it elaborates on their own, and those are built and then dropped.
+//! instances it does not dissolve, and those are inlined into it (`super::inline`, divergence D6).
 
 use vyges_slang_lib::elab::{self as fe, Call};
 
 use super::backend::{Backend, BinaryOp, ElabError, PortConnection, PortDir, UnaryOp};
 use crate::ir::net::{Bundle, Net};
 use crate::ir::Graph;
+
+/// A cell's port connections as the backend takes them.
+fn connections(ports: Vec<fe::Port<'_>>) -> Vec<PortConnection> {
+    ports
+        .into_iter()
+        .map(|p| PortConnection {
+            name: p.name.to_string(),
+            direction: match p.direction {
+                fe::Dir::Input => PortDir::Input,
+                fe::Dir::Output => PortDir::Output,
+                fe::Dir::InOut => PortDir::InOut,
+            },
+            value: nets(p.value),
+        })
+        .collect()
+}
 
 fn unary(op: fe::UnaryOp) -> UnaryOp {
     use fe::UnaryOp as F;
@@ -108,7 +124,11 @@ impl Frontend {
             Call::Placeholder { width, name, public_name } => b.add_placeholder_signal(width, name, public_name),
             Call::Connect { target, source } => none(b.connect(&nets(target), &nets(source))),
             // Initial values are not carried into the graph.
-            Call::SetInit { .. } | Call::NewGraph { .. } => Ok(Bundle::new()),
+            Call::SetInit { .. } => Ok(Bundle::new()),
+            Call::NewGraph { module } => {
+                b.module = module.to_string();
+                Ok(Bundle::new())
+            }
             // The reference refuses every memory request, each with its own code (92-95).
             Call::Memory { .. } => none(b.add_memory()),
             Call::ReadPort { .. } => none(b.add_read_port()),
@@ -116,22 +136,8 @@ impl Frontend {
             Call::MemoryInit { .. } => none(b.add_memory_init()),
             Call::Input { name, signal } => none(b.add_input(name, nets(signal))),
             Call::Output { name, signal } => none(b.add_output(name, nets(signal))),
-            Call::Instance { .. } => none(b.add_instance()),
-            Call::Blackbox { cell_type, ports, .. } => {
-                let ports = ports
-                    .into_iter()
-                    .map(|p| PortConnection {
-                        name: p.name.to_string(),
-                        direction: match p.direction {
-                            fe::Dir::Input => PortDir::Input,
-                            fe::Dir::Output => PortDir::Output,
-                            fe::Dir::InOut => PortDir::InOut,
-                        },
-                        value: nets(p.value),
-                    })
-                    .collect();
-                none(b.instantiate_blackbox(cell_type, ports))
-            }
+            Call::Instance { cell_type, ports } => none(b.add_instance(cell_type, connections(ports))),
+            Call::Blackbox { cell_type, ports, .. } => none(b.instantiate_blackbox(cell_type, connections(ports))),
             Call::DualEdgeAldff { .. } => none(b.add_dual_edge_aldff()),
             Call::Dffsre { .. } => none(b.add_dffsre()),
             Call::Dff { clk, d, q, clk_polarity, .. } => none(b.add_dff(&nets(clk), &nets(d), &nets(q), clk_polarity)),
@@ -198,7 +204,9 @@ pub fn elaborate(args: &[String], blackboxes: &[fe::BlackboxCell]) -> Result<Gra
     let mut fe_state = Frontend::default();
     match fe::elaborate(&refs, None, blackboxes, &mut fe_state) {
         Ok(top) => {
-            let mut g = std::mem::take(&mut fe_state.graph(0).graph);
+            fe_state.graph(0);
+            let graphs = std::mem::take(&mut fe_state.graphs);
+            let mut g = super::inline::inline_kept(graphs, &top).map_err(|e| Failed::Error(e.code, e.message))?;
             g.name = top;
             Ok(g)
         }

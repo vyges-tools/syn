@@ -78,10 +78,21 @@ pub enum PortDir {
     InOut,
 }
 
+#[derive(Clone, Debug)]
 pub struct PortConnection {
     pub name: String,
     pub direction: PortDir,
     pub value: Bundle,
+}
+
+/// A module instance the frontend did not dissolve (sv-elab `should_dissolve`: one with an `inout`
+/// port connection, or a kept one): its module's graph is inlined at the end of elaboration
+/// (`super::inline`).
+#[derive(Clone, Debug)]
+pub struct KeptInstance {
+    /// The module's graph id (sv-elab `module_type_id`): `name$path`, or the name at the top.
+    pub module: String,
+    pub ports: Vec<PortConnection>,
 }
 
 pub type R = Result<Bundle, ElabError>;
@@ -138,6 +149,10 @@ fn widen(v: &mut Bundle, signed: bool, w: u64) {
 
 pub struct Backend {
     pub graph: Graph,
+    /// The module this graph elaborates (sv-elab `module_type_id`); empty for the top's graph.
+    pub module: String,
+    /// The instances in this graph the frontend did not dissolve, in request order.
+    pub kept: Vec<KeptInstance>,
 }
 
 impl Default for Backend {
@@ -148,7 +163,7 @@ impl Default for Backend {
 
 impl Backend {
     pub fn new() -> Self {
-        Backend { graph: Graph::new() }
+        Backend { graph: Graph::new(), module: String::new(), kept: Vec::new() }
     }
 
     fn add(&mut self, kind: Kind) -> Bundle {
@@ -487,10 +502,14 @@ impl Backend {
         Ok(())
     }
 
-    /// A module instance the frontend did not dissolve: refused (code 97), as the reference does.
-    /// Library cells do not come here; they arrive as blackboxes.
-    pub fn add_instance(&mut self) -> Result<(), ElabError> {
-        err(97, "Hierarchical (non-dissolved) module instantiation not supported")
+    /// A module instance the frontend did not dissolve: recorded, and its module's graph inlined
+    /// after elaboration (`super::inline`). ⛔ DIVERGENCE (syn register D6): the reference `syn`
+    /// refuses it (code 97, sv-elab built without Yosys); the Yosys flow it is scored against keeps
+    /// the module and `flatten`s it, which is what the inlining reproduces. Library cells do not
+    /// come here; they arrive as blackboxes.
+    pub fn add_instance(&mut self, module: &str, ports: Vec<PortConnection>) -> Result<(), ElabError> {
+        self.kept.push(KeptInstance { module: module.to_string(), ports });
+        Ok(())
     }
 
     /// An opaque cell; its output ports' placeholders are wired to its outputs in port order.
@@ -758,16 +777,18 @@ mod tests {
     }
 
     // Rule (same source): every memory request is refused, each with its own code: add_memory 92,
-    // add_read_port 93, add_write_port 94, add_memory_init 95; a module instance the frontend did not
-    // dissolve is refused with 97 (library cells arrive through `instantiate_blackbox` instead).
+    // add_read_port 93, add_write_port 94, add_memory_init 95. A module instance the frontend did
+    // not dissolve is refused there with 97; ⛔ D6: we record it for inlining instead.
     #[test]
-    fn memories_and_hierarchical_instances_are_refused_with_the_reference_codes() {
+    fn memories_are_refused_with_the_reference_codes_and_a_kept_instance_is_recorded() {
         let mut b = Backend::new();
         assert_eq!(b.add_memory().unwrap_err().code, 92);
         assert_eq!(b.add_read_port().unwrap_err().code, 93);
         assert_eq!(b.add_write_port().unwrap_err().code, 94);
         assert_eq!(b.add_memory_init().unwrap_err().code, 95);
-        assert_eq!(b.add_instance().unwrap_err().code, 97);
+        b.add_instance("leaf$top.u", Vec::new()).unwrap();
+        assert_eq!(b.kept.len(), 1);
+        assert_eq!(b.kept[0].module, "leaf$top.u");
     }
 
     // Rule (reference `syn/src/elab/backend_builder.cc` at OpenROAD b6cfa691): `add_dffsre`, a flop
