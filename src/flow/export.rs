@@ -103,6 +103,18 @@ impl Export<'_> {
         Ok(name)
     }
 
+    /// Everything on net `from` moved onto `to` (instance pins, then ports), and `from` removed.
+    fn merge_net(&mut self, from: &str, to: &str) -> Result<(), String> {
+        for iterm in self.db.net_get_i_terms(from) {
+            let (inst, pin) = iterm.split_once('/').unwrap_or((&iterm, ""));
+            self.db.connect(inst, pin, to).map_err(odb_err(26))?;
+        }
+        for bterm in self.db.net_get_b_terms(from) {
+            self.db.bterm_connect(&bterm, to).map_err(odb_err(26))?;
+        }
+        self.db.destroy_net(from).map_err(odb_err(26))
+    }
+
     /// A loop breaker's output net merged into its input's: the output net's terminals move onto
     /// the input net (instance pins, then ports) and it is removed; the input net stands for both.
     fn loop_breaker(&mut self, out: &[Net], a: &[Net]) -> Result<(), String> {
@@ -110,28 +122,26 @@ impl Export<'_> {
             let db_out = require_net(self.get_or_create_net(o)?, "a loop breaker")?;
             let db_in = require_net(self.get_or_create_net(a[i])?, "a loop breaker")?;
             if db_in != db_out {
-                for iterm in self.db.net_get_i_terms(&db_out) {
-                    let (inst, pin) = iterm.split_once('/').unwrap_or((&iterm, ""));
-                    self.db.connect(inst, pin, &db_in).map_err(odb_err(26))?;
-                }
-                for bterm in self.db.net_get_b_terms(&db_out) {
-                    self.db.bterm_connect(&bterm, &db_in).map_err(odb_err(26))?;
-                }
-                self.db.destroy_net(&db_out).map_err(odb_err(26))?;
+                self.merge_net(&db_out, &db_in)?;
             }
             self.net2db[o.id() as usize] = Some(db_in);
         }
         Ok(())
     }
 
-    /// A net and an input port per bit, `name[i]` when wider than one bit.
+    /// A net and an input port per bit, `name[i]` when wider than one bit. An output port that only
+    /// repeats an input may come first (ports are visited in the module's order); what is on its net
+    /// moves onto the input's. The reference makes a second net, so that output has no driver (D9).
     fn input(&mut self, name: &str, out: &[Net]) -> Result<(), String> {
         for (i, &o) in out.iter().enumerate() {
             let port = if out.len() > 1 { format!("{name}[{i}]") } else { name.to_string() };
             self.db.create_net(&port).map_err(odb_err(26))?;
-            self.net2db[o.id() as usize] = Some(port.clone());
+            let before = self.net2db[o.id() as usize].replace(port.clone());
             self.db.create_bterm(&port, &port).map_err(odb_err(26))?;
             self.db.bterm_set_io_type(&port, "INPUT").map_err(odb_err(26))?;
+            if let Some(old) = before.filter(|n| !n.is_empty()) {
+                self.merge_net(&old, &port)?;
+            }
         }
         Ok(())
     }
@@ -252,5 +262,27 @@ mod tests {
         assert_eq!(pin_names(&port("A", 1, None)), ["A"]);
         assert_eq!(pin_names(&port("D", 3, Some((0, 2)))), ["D[2]", "D[1]", "D[0]"]);
         assert_eq!(pin_names(&port("D", 2, Some((3, 2)))), ["D[2]", "D[3]"]);
+    }
+
+    // Rule (Verilog): an output assigned from an input is that input, whichever port is declared
+    // first. The reference gives the output declared first a net of its own, with no driver (D9).
+    #[test]
+    fn an_output_declared_before_the_input_it_repeats_is_driven() {
+        let lef = std::env::temp_dir().join(format!("vyges-syn-export-{}.lef", std::process::id()));
+        std::fs::write(&lef, "VERSION 5.8 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.4 ;\n WIDTH 0.2 ;\nEND m1\nEND LIBRARY\n").unwrap();
+        let (out_first, in_first) = ("%3:0 = output \"q\" %4:2\n%4:2 = input \"a\"\n", "%3:2 = input \"a\"\n%5:0 = output \"q\" %3:2\n");
+        for (first, ir) in [("output", out_first), ("input", in_first)] {
+            let mut db = Db::new();
+            db.read_lef(lef.to_str().unwrap()).unwrap();
+            let mut g = crate::ir::parse::parse(ir, None).unwrap();
+            export_to_odb(&mut g, &mut db).unwrap();
+            for i in 0..2 {
+                let mut t = db.net_get_b_terms(&format!("a[{i}]"));
+                t.sort();
+                assert_eq!(t, [format!("a[{i}]"), format!("q[{i}]")], "{first} first");
+            }
+            assert_eq!(db.net_names().len(), 2, "{first} first: no net left over");
+        }
+        let _ = std::fs::remove_file(lef);
     }
 }
