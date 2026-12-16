@@ -12,27 +12,12 @@ use vyges_opendb::Db;
 use vyges_rsz::preamble::Libs;
 use vyges_sta::graph::Graph;
 use vyges_sta::liberty::Library;
-use vyges_sta::liberty_parse::Group;
 use vyges_sta::search::Search;
 
 /// The design's libraries (Liberty text, in read order) and its constraints.
 pub struct Timer {
     pub liberties: Vec<String>,
     pub sdc: String,
-}
-
-/// Whether every `k_` scale factor of a library multiplies by exactly 1: the timer scales a
-/// delay by `1 + k · (x − nom_x)` per process, voltage and temperature at the default operating
-/// conditions (none: no scaling at all), so when those equal the nominals each factor is
-/// `1 + k · 0` whatever `k` is.
-pub fn scale_factors_are_one(group: &Group) -> bool {
-    let Some(name) = group.attr_text("default_operating_conditions") else { return true };
-    let Some(oc) = group.groups_of("operating_conditions").find(|g| g.name().as_deref() == Some(name.as_str())) else {
-        return true;
-    };
-    [("process", "nom_process"), ("voltage", "nom_voltage"), ("temperature", "nom_temperature")]
-        .iter()
-        .all(|(at, nom)| oc.attr_float(at) == group.attr_float(nom))
 }
 
 impl Timer {
@@ -42,9 +27,8 @@ impl Timer {
         let mut libs = Libs { scenes: vec!["default".into()], ..Libs::default() };
         for text in &self.liberties {
             let group = vyges_sta::liberty_parse::parse(text)?;
-            let scales = group.simple.iter().any(|(n, _)| n.starts_with("k_")) || group.groups_of("scaling_factors").next().is_some();
-            if scales && !scale_factors_are_one(&group) {
-                return Err("liberty k_ scale factors away from the nominal operating conditions are not modelled".into());
+            if !group.scale_factors_are_one() {
+                return Err("liberty k_ scale factors that change a value are not modelled".into());
             }
             libs.libs.push(Library::read(&group)?);
         }
@@ -131,29 +115,5 @@ impl Timer {
         search.find_arrivals()?;
         search.find_requireds()?;
         f(&g, &search)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lib(op: &str) -> Group {
-        let text = format!(
-            "library (l) {{ k_process_cell_rise : 1.2 ; nom_process : 1.00 ; nom_temperature : 25.00 ; nom_voltage : 1.10 ;
-               operating_conditions (typical) {{ {op} }} default_operating_conditions : typical ; }}"
-        );
-        vyges_sta::liberty_parse::parse(&text).expect("parses")
-    }
-
-    /// A delay is scaled by `1 + k · (x − nom_x)` per process, voltage and temperature at the
-    /// default operating conditions, so k factors scale nothing when those ARE the nominals
-    /// (Nangate45's typical corner: 36 `k_` lines, every factor exactly 1); one step away and
-    /// they would, which is refused rather than timed unscaled.
-    #[test]
-    fn scale_factors_are_one_only_at_the_nominals() {
-        assert!(scale_factors_are_one(&lib("process : 1.00 ; voltage : 1.10 ; temperature : 25.00 ;")));
-        assert!(!scale_factors_are_one(&lib("process : 1.00 ; voltage : 0.95 ; temperature : 25.00 ;")));
-        assert!(!scale_factors_are_one(&lib("process : 1.00 ; voltage : 1.10 ; temperature : 125.00 ;")));
     }
 }
