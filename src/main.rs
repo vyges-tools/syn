@@ -52,6 +52,7 @@ USAGE:
                                   values, kept)
   vyges physical syn synthesize [--liberty LIB]... [--lef LEF]... [--dont-use PATTERN]...
                                   [--hier-separator SEP] [--keep-module NAME]...
+                                  [--fraig-conflicts N]
                                   -o OUT.v <slang arguments...>
                                   elaborate SystemVerilog, synthesize it onto the libraries' cells
                                   and write the mapped netlist as structural Verilog; the LEFs (the
@@ -62,7 +63,10 @@ USAGE:
                                   Yosys `flatten -separator /`); an instance of a --keep-module
                                   definition (names whitespace-separated, ORFS SYNTH_KEEP_MODULES)
                                   is joined with `/`, as the reference names a kept module once
-                                  its netlist reader flattens it. Instance names stay u<N>
+                                  its netlist reader flattens it. Instance names stay u<N>.
+                                  --fraig-conflicts bounds each equivalence check of the first
+                                  clean-up (default 1000000); a lower limit, 1000 say, can save
+                                  hours on a large design and leaves unproven pairs unmerged
   vyges physical syn acd-resynth --liberty LIB... --sdc SDC [-o OUT.odb] [--verilog OUT.v] DESIGN.odb
                                   [--apply] [--effort E] [--max-leaves N] [--max-cells N]
                                   [--max-intermediate-leaves N] [--max-outerfans N]
@@ -365,6 +369,7 @@ fn ir_pass(args: &[String]) -> ExitCode {
 /// synthesize, export into a database holding the LEFs, write it as Verilog.
 fn synthesize(args: &[String]) -> ExitCode {
     let (mut out, mut lefs, mut rest, mut dont_use) = (None, Vec::new(), Vec::new(), Vec::new());
+    let mut fraig_conflicts = None;
     let mut libs = vyges_syn::library::Libraries::default();
     let mut naming = HierNaming::default();
     let mut i = 0;
@@ -378,6 +383,16 @@ fn synthesize(args: &[String]) -> ExitCode {
             None => {}
         }
         match args[i].as_str() {
+            "--fraig-conflicts" if rest.is_empty() && i + 1 < args.len() => {
+                match args[i + 1].parse::<u32>() {
+                    Ok(n) if n > 0 => fraig_conflicts = Some(n),
+                    _ => {
+                        events::input(&format!("--fraig-conflicts needs a whole number above 0, not {}", args[i + 1]));
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
             "--liberty" if rest.is_empty() && i + 1 < args.len() => {
                 if let Err(e) = libs.read(&args[i + 1]) {
                     events::input(&format!("cannot read {e}"));
@@ -447,7 +462,7 @@ fn synthesize(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(e) = vyges_syn::synthesis::synthesize(&mut g, &libs, &mut abc) {
+    if let Err(e) = vyges_syn::synthesis::synthesize_bounded(&mut g, &libs, &mut abc, fraig_conflicts) {
         println!("{e}");
         return ExitCode::from(1);
     }

@@ -98,10 +98,25 @@ fn reported(e: ElabError) -> String {
 /// map the registers, map the logic, fuse gates, print the counts. Names may be lost at any
 /// fanout. An error comes back as the line the run reports.
 pub fn synthesize(g: &mut Graph, libs: &Libraries, abc: &mut Abc) -> Result<(), String> {
+    synthesize_bounded(g, libs, abc, None)
+}
+
+/// [`ABC_FRAIG`] with a limit on the conflicts one equivalence check may take. ABC's own limit is
+/// 1,000,000, at which a few unprovable pairs can hold a large design for hours; a pair given up on
+/// is left unmerged, so a lower limit costs some area and nothing else.
+pub fn fraig_script(conflicts: Option<u32>) -> String {
+    match conflicts {
+        None => ABC_FRAIG.to_string(),
+        Some(n) => ABC_FRAIG.replace("&fraig ", &format!("&fraig -C {n} ")),
+    }
+}
+
+/// [`synthesize`] with the fraiging round trip's conflict limit (`None`: the reference's).
+pub fn synthesize_bounded(g: &mut Graph, libs: &Libraries, abc: &mut Abc, fraig_conflicts: Option<u32>) -> Result<(), String> {
     bitblast(g, false);
     let (regs, combs) = liveness_opt(g, false);
     println!("[INFO SYN-0056] liveness: replaced {regs} register bits, {combs} combinational bits");
-    abc_roundtrip(g, abc, ABC_FRAIG, -1)?;
+    abc_roundtrip(g, abc, &fraig_script(fraig_conflicts), -1)?;
     bitblast(g, true);
     constant_fold(g);
     check_combinational_loops(g)?;
@@ -116,4 +131,16 @@ pub fn synthesize(g: &mut Graph, libs: &Libraries, abc: &mut Abc) -> Result<(), 
     gate_fusion_opt(g, libs);
     print!("{}", g.stats());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No limit given: the script is the reference's, letter for letter; a limit only adds `-C`.
+    #[test]
+    fn the_fraig_limit_changes_nothing_unless_given() {
+        assert_eq!(fraig_script(None), ABC_FRAIG);
+        assert_eq!(fraig_script(Some(1000)), "&ps; &st; &fraig -C 1000 -v -w;");
+    }
 }
