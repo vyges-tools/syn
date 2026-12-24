@@ -253,6 +253,10 @@ pub fn npn_semiclass_all_repr(mut m: Truth6, ninputs: usize, mut cb: impl FnMut(
     }
 }
 
+#[cfg(kani)]
+#[path = "../proofs/npn.rs"]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;

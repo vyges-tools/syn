@@ -1663,5 +1663,9 @@ pub fn synthesize(
     Ok(root.map(|r| emit_network_for_solution(problem.num_inputs(), &r)))
 }
 
+#[cfg(kani)]
+#[path = "../proofs/acd.rs"]
+mod proofs;
+
 #[cfg(test)]
 mod tests;

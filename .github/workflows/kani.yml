@@ -1,0 +1,58 @@
+# Kani proofs (src/proofs/), started by hand: Actions, kani, Run workflow; or `gh workflow run kani.yml`.
+name: kani
+
+on:
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: Only the proofs whose name contains this (empty for all)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  kani:
+    name: proofs
+    runs-on: ubuntu-${{ vars.VYGES_UBUNTU_VERSION || '24.04' }}
+    timeout-minutes: 60
+    env:
+      KANI_ARGS: --lib   # the proofs are in the library
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: vyges-tools-syn
+      - name: Sibling checkouts
+        run: |
+          for r in slang-lib loom abc-lib opendb opendb-lib sta rsz grt est stt dpl; do
+            git clone -q --depth 1 "https://github.com/vyges-tools/$r" "vyges-tools-$r"
+          done
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ git bison libboost-dev libboost-iostreams-dev libbz2-dev zlib1g-dev
+      # The proofs never link the C++ database: take the released build of the same pin, else compile it.
+      - name: Prebuilt database library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pin=$(sed -nE 's/^ *commit: ([0-9a-f]{40}).*/\1/p' vyges-tools-opendb-lib/openroad-pin.yaml)
+          mkdir -p "$RUNNER_TEMP/odb" && cd "$RUNNER_TEMP/odb"
+          gh release download -R vyges-tools/opendb-lib -p '*linux-x86_64*'
+          sha256sum -c libodb-linux-x86_64.tar.gz.sha256
+          if [ "$(jq -r .openroad_commit manifest-linux-x86_64.json)" = "$pin" ]; then
+            tar -xzf libodb-linux-x86_64.tar.gz
+            echo "VYGES_ODB_PREBUILT_DIR=$(dirname "$(dirname "$(find "$PWD" -name libodb.a | head -1)")")" >> "$GITHUB_ENV"
+          fi
+      - name: Prebuilt archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash vyges-tools-abc-lib/scripts/fetch-bundle.sh "$RUNNER_TEMP/abc" >> "$GITHUB_ENV"
+          bash vyges-tools-slang-lib/scripts/fetch-bundle.sh "$RUNNER_TEMP/slang" >> "$GITHUB_ENV"
+      - uses: vyges-tools/actions/kani@v1.2.0
+        with:
+          harness: ${{ inputs.harness }}
+          harness-timeout: 30m   # the six-input proof takes about 15 minutes
+          working-directory: vyges-tools-syn
