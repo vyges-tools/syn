@@ -249,6 +249,10 @@ pub fn map_sequentials(g: &mut Graph, libs: &Libraries) -> Result<(), ElabError>
     while let Some(id) = it.next(g) {
         let Kind::Dff(dff) = &g.inst(id).kind else { continue };
         let dff = dff.clone();
+        // DIVERGENCE D10: the reference ignores both and maps a register that loads at every edge.
+        if !dff.enable.is_always(true) || !dff.reset.is_always(false) {
+            return Err(ElabError { code: 86, message: "mapSequentials: a Dff still has an enable or a synchronous reset, which no pass made into logic".into() });
+        }
         for i in 0..dff.data.len() {
             let mut feats = FeatureSet { clock_polarity: dff.clock.positive, ..FeatureSet::default() };
             let mut arst_is_set = false;

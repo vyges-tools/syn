@@ -13,6 +13,7 @@ use crate::flow::abc::abc_roundtrip;
 use crate::flow::bitblast::bitblast;
 use crate::flow::combinational_mapper::map_combinationals;
 use crate::flow::constant_fold::constant_fold;
+use crate::flow::enable::lower_enables;
 use crate::flow::import::import_targets;
 use crate::flow::latch_inference::infer_latches;
 use crate::flow::liveness::liveness_opt;
@@ -113,6 +114,11 @@ pub fn fraig_script(conflicts: Option<u32>) -> String {
 
 /// [`synthesize`] with the fraiging round trip's conflict limit (`None`: the reference's).
 pub fn synthesize_bounded(g: &mut Graph, libs: &Libraries, abc: &mut Abc, fraig_conflicts: Option<u32>) -> Result<(), String> {
+    // DIVERGENCE D10: the reference drops a register's enable at mapping.
+    let held = lower_enables(g);
+    if held > 0 {
+        println!("[INFO SYN-0085] {held} register bit(s) hold their value while an enable is inactive (not in the reference flow)");
+    }
     bitblast(g, false);
     let (regs, combs) = liveness_opt(g, false);
     println!("[INFO SYN-0056] liveness: replaced {regs} register bits, {combs} combinational bits");
