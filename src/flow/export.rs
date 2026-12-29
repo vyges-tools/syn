@@ -2,6 +2,8 @@
 //! The mapped netlist into a design database: a port per input and output bit, an instance per
 //! library cell, a net per graph net, named after the design's names where it has one.
 
+use std::collections::HashSet;
+
 use vyges_opendb::Db;
 
 use crate::ir::instance::{LibCell, LibDirection};
@@ -38,6 +40,29 @@ fn collect_net_names(g: &Graph) -> Vec<String> {
     net_names
 }
 
+/// The names the written netlist declares for the design: a bus once, by its name without the index
+/// (`n1[2]` declares `n1`). No made-up name may be one of these, whether for a net or an instance:
+/// they share one name space in Verilog. The database alone would take a net `n1` beside `n1[2]`.
+fn declared_names(g: &Graph, net_names: &[String]) -> HashSet<String> {
+    let ports = g.instance_list().into_iter().filter_map(|id| match &g.inst(id).kind {
+        Kind::Input(name, _) | Kind::Output(name, _) => Some(name.as_str()),
+        _ => None,
+    });
+    let base = |n: &str| n.split(['[', '*']).next().unwrap_or_default().to_string();
+    net_names.iter().map(String::as_str).chain(ports).map(base).filter(|n| !n.is_empty()).collect()
+}
+
+/// The next `<letter><counter>` the design does not use itself.
+fn made_up_name(letter: char, counter: &mut u32, declared: &HashSet<String>) -> String {
+    loop {
+        let name = format!("{letter}{counter}");
+        *counter += 1;
+        if !declared.contains(&name) {
+            return name;
+        }
+    }
+}
+
 /// A port's pin names, least significant bit first ([`LibPort::bus_bit_name`](crate::ir::instance::LibPort::bus_bit_name)).
 fn pin_names(port: &crate::ir::instance::LibPort) -> Vec<String> {
     let bus_bit = |j| if port.is_bus { port.bus_bit_name(j as i64) } else { None };
@@ -47,10 +72,12 @@ fn pin_names(port: &crate::ir::instance::LibPort) -> Vec<String> {
 struct Export<'a> {
     db: &'a mut Db,
     net_names: Vec<String>,
+    declared: HashSet<String>,
     /// Graph net id to its database net, made when first used; empty when it could not be made.
     net2db: Vec<Option<String>>,
     net_counter: u32,
     inst_counter: u32,
+    inst_count: u32,
 }
 
 /// An error as the run reports it.
@@ -73,7 +100,7 @@ fn require_net(net: String, what: &str) -> Result<String, String> {
 
 impl Export<'_> {
     /// The net's database net, made on first use: named after the design's name for it, else
-    /// `n<counter>`; a name already taken falls back to the next `n<counter>`, and when that is
+    /// `n<counter>`, passing over the design's own names (D11); a name already taken falls back to the next `n<counter>`, and when that is
     /// taken too the net is empty (none made) and stays so.
     fn get_or_create_net(&mut self, net: Net) -> Result<String, String> {
         let id = net.id() as usize;
@@ -87,14 +114,12 @@ impl Export<'_> {
             ));
         }
         let mut name = if self.net_names[id].is_empty() {
-            self.net_counter += 1;
-            format!("n{}", self.net_counter - 1)
+            made_up_name('n', &mut self.net_counter, &self.declared)
         } else {
             self.net_names[id].clone()
         };
         if self.db.create_net(&name).is_err() {
-            name = format!("n{}", self.net_counter);
-            self.net_counter += 1;
+            name = made_up_name('n', &mut self.net_counter, &self.declared);
             if self.db.create_net(&name).is_err() {
                 name.clear();
             }
@@ -160,8 +185,8 @@ impl Export<'_> {
     /// An instance `u<counter>` of the cell, its pins in the cell's port order (supply pins
     /// skipped), each input pin on the next input bit and each output pin on the next output bit.
     fn target(&mut self, cell: &LibCell, inputs: &[Net], out: &[Net]) -> Result<(), String> {
-        let inst = format!("u{}", self.inst_counter);
-        self.inst_counter += 1;
+        let inst = made_up_name('u', &mut self.inst_counter, &self.declared);
+        self.inst_count += 1;
         self.db
             .create_inst(&cell.name, &inst)
             .map_err(|_| syn_error(27, format!("Export to ODB: no dbMaster for cell '{}'", cell.name)))?;
@@ -211,12 +236,15 @@ pub fn export_to_odb(g: &mut Graph, db: &mut Db) -> Result<(), String> {
     let block_name = if g.name.is_empty() { "syn".to_string() } else { g.name.clone() };
     db.create_chip_block("", &block_name).map_err(odb_err(33))?;
 
+    let net_names = collect_net_names(g);
     let mut ex = Export {
         db,
-        net_names: collect_net_names(g),
+        declared: declared_names(g, &net_names),
+        net_names,
         net2db: vec![None; g.table_size() as usize],
         net_counter: 0,
         inst_counter: 0,
+        inst_count: 0,
     };
     for id in g.instance_list() {
         let out = g.output(id);
@@ -232,7 +260,7 @@ pub fn export_to_odb(g: &mut Graph, db: &mut Db) -> Result<(), String> {
     let ports = ex.db.bterm_names().len();
     println!(
         "[INFO SYN-0031] Export to ODB: created {} instances, {} nets, {ports} ports",
-        ex.inst_counter, ex.net_counter
+        ex.inst_count, ex.net_counter
     );
     Ok(())
 }
@@ -262,6 +290,23 @@ mod tests {
         assert_eq!(pin_names(&port("A", 1, None)), ["A"]);
         assert_eq!(pin_names(&port("D", 3, Some((0, 2)))), ["D[2]", "D[1]", "D[0]"]);
         assert_eq!(pin_names(&port("D", 2, Some((3, 2)))), ["D[2]", "D[3]"]);
+    }
+
+    // Rule (Verilog: nets and instances share one name space, and a bus is one declaration): a
+    // made-up name is none the design uses, a bus's by its name without the index. The reference
+    // writes `wire n1;` beside `wire [3:0] n1;` (D11).
+    #[test]
+    fn made_up_names_pass_over_the_designs_own() {
+        let taken: HashSet<String> = ["n1", "n2", "u0"].map(String::from).into();
+        let mut c = 0;
+        assert_eq!([(); 3].map(|()| made_up_name('n', &mut c, &taken)), ["n0", "n3", "n4"]);
+        assert_eq!(made_up_name('u', &mut 0, &taken), "u1");
+
+        let g = crate::ir::parse::parse("%3:2 = input \"n1\"\n%5:0 = output \"u0\" %3:2\n", None).unwrap();
+        let names = ["n2[3]", "ok*", "", "n4"].map(String::from);
+        let mut d: Vec<String> = declared_names(&g, &names).into_iter().collect();
+        d.sort();
+        assert_eq!(d, ["n1", "n2", "n4", "ok", "u0"]);
     }
 
     // Rule (Verilog): an output assigned from an input is that input, whichever port is declared
