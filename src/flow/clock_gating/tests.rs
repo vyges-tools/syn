@@ -271,3 +271,32 @@ fn what_is_not_worth_or_not_possible_is_left_alone() {
         assert_eq!(d.clock, ControlNet::with_polarity(x.ck, positive));
     }
 }
+
+/// An enable that turns out constant later: never on, the register keeps its value on the free
+/// clock, for the folding to see; always on, it loads its data on the free clock. An enable that is
+/// a signal, or a test pin that is on, leaves the gate alone.
+#[test]
+fn gates_with_a_constant_enable_are_taken_out() {
+    let on_enable = |enable: Option<Net>, test: Net| {
+        let mut x = design();
+        let (e, d) = (x.e[0], x.d.clone());
+        register(&mut x, true, |g, q| g.add(Kind::Mux(e, d.clone(), q.to_vec())));
+        assert_eq!(gated(&mut x, 1).gates, 1);
+        let ids = x.g.instance_list();
+        let id = ids.into_iter().find(|&i| matches!(x.g.inst(i).kind, Kind::Target(..))).unwrap();
+        let Kind::Target(cell, ins) = &mut x.g.inst_mut(id).kind else { unreachable!() };
+        let gate = detect_gate(cell).unwrap();
+        if let Some(n) = enable {
+            ins[gate.enable_in] = n;
+        }
+        ins[0] = test; // CG2's test pin
+        let settled = settle_clock_gates(&mut x.g);
+        let free = bits_of(&x.g).iter().all(|b| b.1 == x.ck);
+        let data: Vec<bool> = bits_of(&x.g).iter().zip(&x.d).map(|(b, d)| if b.0 == *d { true } else { assert_eq!(b.0, b.2); false }).collect();
+        (settled, free, data)
+    };
+    assert_eq!(on_enable(Some(Net::ZERO), Net::ZERO), (1, true, vec![false; 2]));
+    assert_eq!(on_enable(Some(Net::ONE), Net::ZERO), (1, true, vec![true; 2]));
+    assert_eq!(on_enable(None, Net::ZERO), (0, false, vec![true; 2]));
+    assert_eq!(on_enable(Some(Net::ZERO), Net::ONE), (0, false, vec![true; 2]));
+}

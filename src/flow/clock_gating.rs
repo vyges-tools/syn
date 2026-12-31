@@ -354,6 +354,43 @@ pub fn insert_clock_gates(g: &mut Graph, libs: &Libraries, options: &Options) ->
     Ok(count)
 }
 
+/// Clock gates whose enable has become a constant in the steps since: always open, the registers go
+/// back to the clock itself; never open, they keep what they have, which folding constants then
+/// turns into their reset value. How many gates were taken out.
+///
+/// 🔑 Without gates that clean-up needs nothing: the hold's multiplexer folds away. Behind a gate it
+/// would never be seen, and a register that cannot change would stay in the netlist.
+pub fn settle_clock_gates(g: &mut Graph) -> usize {
+    let is_const = |g: &Graph, n: Net| Some(through_buffers(g, n)).filter(|n| *n == Net::ZERO || *n == Net::ONE);
+    // the gated clock, the clock it comes from, and whether it is always open
+    let mut settled: BTreeMap<Net, (Net, bool)> = BTreeMap::new();
+    let mut gone = Vec::new();
+    let ids = g.instance_list();
+    for &id in &ids {
+        let Kind::Target(cell, inputs) = &g.inst(id).kind else { continue };
+        let Some(gate) = detect_gate(cell) else { continue };
+        let test_off = (0..inputs.len()).all(|i| i == gate.clock_in || i == gate.enable_in || is_const(g, inputs[i]) == Some(Net::ZERO));
+        if let (true, Some(e)) = (test_off, is_const(g, inputs[gate.enable_in])) {
+            settled.insert(g.output(id)[0], (inputs[gate.clock_in], e == Net::ONE));
+            gone.push(id);
+        }
+    }
+    if gone.is_empty() {
+        return 0;
+    }
+    for id in ids {
+        let Kind::Dff(d) = &g.inst(id).kind else { continue };
+        let Some(&(clock, open)) = settled.get(&through_buffers(g, d.clock.net)).filter(|_| d.clock.positive) else { continue };
+        let mut d = d.as_ref().clone();
+        d.clock = ControlNet::pos(clock);
+        if !open {
+            d.data = g.output(id);
+        }
+        g.inst_mut(id).kind = Kind::Dff(Box::new(d));
+    }
+    gone.len()
+}
+
 /// The register's named bits on their new clocks: in place when it is all of them on one, else as
 /// registers of their own, one for each clock.
 fn reclock(g: &mut Graph, id: crate::ir::InstId, bits: &[(usize, Net)]) {

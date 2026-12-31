@@ -11,7 +11,7 @@ use crate::elab::hierarchy::{self, HierNaming};
 use crate::elab::procedures;
 use crate::flow::abc::abc_roundtrip;
 use crate::flow::bitblast::bitblast;
-use crate::flow::clock_gating::{self, insert_clock_gates};
+use crate::flow::clock_gating::{self, insert_clock_gates, settle_clock_gates};
 use crate::flow::combinational_mapper::map_combinationals;
 use crate::flow::constant_fold::constant_fold;
 use crate::flow::enable::lower_enables;
@@ -141,6 +141,10 @@ pub fn synthesize_with(g: &mut Graph, libs: &Libraries, abc: &mut Abc, options: 
     abc_roundtrip(g, abc, &fraig_script(options.fraig_conflicts), -1)?;
     bitblast(g, true);
     constant_fold(g);
+    while options.clock_gating.is_some() && settle_clock_gates(g) > 0 {
+        g.normalize();
+        constant_fold(g);
+    }
     check_combinational_loops(g)?;
     // DIVERGENCE D1: the reference leaves division and modulo unmapped (dropped at export).
     let divmods = crate::flow::bitblast::bitblast_divmod(g);
