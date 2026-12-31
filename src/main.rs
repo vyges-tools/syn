@@ -52,7 +52,7 @@ USAGE:
                                   values, kept)
   vyges physical syn synthesize [--liberty LIB]... [--lef LEF]... [--dont-use PATTERN]...
                                   [--hier-separator SEP] [--keep-module NAME]...
-                                  [--fraig-conflicts N]
+                                  [--fraig-conflicts N] [--clock-gating N [--clock-gate-cell CELL]]
                                   -o OUT.v <slang arguments...>
                                   elaborate SystemVerilog, synthesize it onto the libraries' cells
                                   and write the mapped netlist as structural Verilog; the LEFs (the
@@ -66,7 +66,10 @@ USAGE:
                                   its netlist reader flattens it. Instance names stay u<N>.
                                   --fraig-conflicts bounds each equivalence check of the first
                                   clean-up (default 1000000); a lower limit, 1000 say, can save
-                                  hours on a large design and leaves unproven pairs unmerged
+                                  hours on a large design and leaves unproven pairs unmerged.
+                                  --clock-gating gives every N or more registers with the same
+                                  clock and enable a clock gate (off by default): the smallest the
+                                  libraries allow, or CELL, even when --dont-use withholds it
   vyges physical syn acd-resynth --liberty LIB... --sdc SDC [-o OUT.odb] [--verilog OUT.v] DESIGN.odb
                                   [--apply] [--effort E] [--max-leaves N] [--max-cells N]
                                   [--max-intermediate-leaves N] [--max-outerfans N]
@@ -369,7 +372,8 @@ fn ir_pass(args: &[String]) -> ExitCode {
 /// synthesize, export into a database holding the LEFs, write it as Verilog.
 fn synthesize(args: &[String]) -> ExitCode {
     let (mut out, mut lefs, mut rest, mut dont_use) = (None, Vec::new(), Vec::new(), Vec::new());
-    let mut fraig_conflicts = None;
+    let mut options = vyges_syn::synthesis::Options::default();
+    let mut gate_cell = None;
     let mut libs = vyges_syn::library::Libraries::default();
     let mut naming = HierNaming::default();
     let mut i = 0;
@@ -385,12 +389,26 @@ fn synthesize(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "--fraig-conflicts" if rest.is_empty() && i + 1 < args.len() => {
                 match args[i + 1].parse::<u32>() {
-                    Ok(n) if n > 0 => fraig_conflicts = Some(n),
+                    Ok(n) if n > 0 => options.fraig_conflicts = Some(n),
                     _ => {
                         events::input(&format!("--fraig-conflicts needs a whole number above 0, not {}", args[i + 1]));
                         return ExitCode::from(2);
                     }
                 }
+                i += 1;
+            }
+            "--clock-gating" if rest.is_empty() && i + 1 < args.len() => {
+                match args[i + 1].parse::<usize>() {
+                    Ok(n) if n > 0 => options.clock_gating = Some(vyges_syn::flow::clock_gating::Options { min_bits: n, cell: None }),
+                    _ => {
+                        events::input(&format!("--clock-gating needs a whole number above 0, not {}", args[i + 1]));
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
+            "--clock-gate-cell" if rest.is_empty() && i + 1 < args.len() => {
+                gate_cell = Some(args[i + 1].clone());
                 i += 1;
             }
             "--liberty" if rest.is_empty() && i + 1 < args.len() => {
@@ -431,6 +449,14 @@ fn synthesize(args: &[String]) -> ExitCode {
                        the netlist is written from the database they build");
         return ExitCode::from(2);
     }
+    match (&mut options.clock_gating, gate_cell) {
+        (Some(o), cell) => o.cell = cell,
+        (None, Some(_)) => {
+            events::input("--clock-gate-cell needs --clock-gating N");
+            return ExitCode::from(2);
+        }
+        (None, None) => {}
+    }
     // After every library is read, as `set_dont_use` follows `read_liberty`.
     let mut withheld = 0;
     for p in &dont_use {
@@ -462,7 +488,7 @@ fn synthesize(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(e) = vyges_syn::synthesis::synthesize_bounded(&mut g, &libs, &mut abc, fraig_conflicts) {
+    if let Err(e) = vyges_syn::synthesis::synthesize_with(&mut g, &libs, &mut abc, &options) {
         println!("{e}");
         return ExitCode::from(1);
     }

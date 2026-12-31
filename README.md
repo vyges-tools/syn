@@ -16,7 +16,7 @@ Synthesis inside the suite, on the same AIG core as restructuring and formal, so
 
 ```
 vyges physical syn synthesize --liberty LIB... --lef TECH.lef --lef CELLS.lef -o OUT.v \
-    [--hier-separator SEP] [--keep-module NAME]... -- top.sv [--top NAME] [other slang arguments]
+    [--hier-separator SEP] [--keep-module NAME]... [--clock-gating N [--clock-gate-cell CELL]] -- top.sv [--top NAME] [other slang arguments]
 vyges physical syn sv-elaborate [--raw] [--liberty LIB]... [--hier-separator SEP] [--keep-module NAME]... -o OUT.ir <slang arguments...>
 vyges physical syn sv-ranges -o OUT.json <slang arguments...>
 vyges physical syn ir-pass [--liberty LIB]... <in.ir> -o OUT.ir PASS...
@@ -30,6 +30,12 @@ The netlist is flat. Names from the design join a module-instance boundary with 
 `--hier-separator /` joins them as Yosys `flatten -separator /` does (generate blocks keep `.`), and
 an instance of a `--keep-module` definition is joined with `/`, as a flow that keeps that module and
 then reads its netlist flat names it. Instance names are `u<N>` either way.
+
+`--clock-gating N` puts N or more registers that share a clock and an enable behind one of the library's
+latch-based clock gates: their clock stands still while they hold, and the multiplexers that fed their own
+value back go. Off by default. The gate is the smallest the libraries allow, or the one
+`--clock-gate-cell` names, also when `--dont-use` withholds it. Rising-edge registers only; a gate's test
+pin is tied off, for scan insertion to connect.
 
 ## Events
 

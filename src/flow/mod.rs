@@ -7,6 +7,7 @@ pub mod acd_resynth;
 pub mod bitblast;
 pub mod combinational_mapper;
 pub mod constant_fold;
+pub mod clock_gating;
 pub mod enable;
 pub mod export;
 pub mod import;

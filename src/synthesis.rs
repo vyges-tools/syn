@@ -11,6 +11,7 @@ use crate::elab::hierarchy::{self, HierNaming};
 use crate::elab::procedures;
 use crate::flow::abc::abc_roundtrip;
 use crate::flow::bitblast::bitblast;
+use crate::flow::clock_gating::{self, insert_clock_gates};
 use crate::flow::combinational_mapper::map_combinationals;
 use crate::flow::constant_fold::constant_fold;
 use crate::flow::enable::lower_enables;
@@ -99,7 +100,7 @@ fn reported(e: ElabError) -> String {
 /// map the registers, map the logic, fuse gates, print the counts. Names may be lost at any
 /// fanout. An error comes back as the line the run reports.
 pub fn synthesize(g: &mut Graph, libs: &Libraries, abc: &mut Abc) -> Result<(), String> {
-    synthesize_bounded(g, libs, abc, None)
+    synthesize_with(g, libs, abc, &Options::default())
 }
 
 /// [`ABC_FRAIG`] with a limit on the conflicts one equivalence check may take. ABC's own limit is
@@ -112,8 +113,23 @@ pub fn fraig_script(conflicts: Option<u32>) -> String {
     }
 }
 
-/// [`synthesize`] with the fraiging round trip's conflict limit (`None`: the reference's).
-pub fn synthesize_bounded(g: &mut Graph, libs: &Libraries, abc: &mut Abc, fraig_conflicts: Option<u32>) -> Result<(), String> {
+/// What a run may ask for beyond the reference's flow; the default is that flow.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The fraiging round trip's conflict limit.
+    pub fraig_conflicts: Option<u32>,
+    /// Clock gates for registers with an enable.
+    pub clock_gating: Option<clock_gating::Options>,
+}
+
+/// [`synthesize`] with options.
+pub fn synthesize_with(g: &mut Graph, libs: &Libraries, abc: &mut Abc, options: &Options) -> Result<(), String> {
+    // DIVERGENCE D11: first, while an enable is still a word's multiplexer.
+    if let Some(o) = &options.clock_gating {
+        let c = insert_clock_gates(g, libs, o).map_err(|e| format!("[ERROR SYN-0087] clock gating: {e}"))?;
+        println!("[INFO SYN-0088] {} clock gate(s) for {} of {} register bit(s) (not in the reference flow)", c.gates, c.gated, c.bits);
+        g.normalize();
+    }
     // DIVERGENCE D10: the reference drops a register's enable at mapping.
     let held = lower_enables(g);
     if held > 0 {
@@ -122,7 +138,7 @@ pub fn synthesize_bounded(g: &mut Graph, libs: &Libraries, abc: &mut Abc, fraig_
     bitblast(g, false);
     let (regs, combs) = liveness_opt(g, false);
     println!("[INFO SYN-0056] liveness: replaced {regs} register bits, {combs} combinational bits");
-    abc_roundtrip(g, abc, &fraig_script(fraig_conflicts), -1)?;
+    abc_roundtrip(g, abc, &fraig_script(options.fraig_conflicts), -1)?;
     bitblast(g, true);
     constant_fold(g);
     check_combinational_loops(g)?;

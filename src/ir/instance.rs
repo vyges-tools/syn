@@ -176,6 +176,15 @@ pub struct LibSeq {
     pub preset: Option<String>,
 }
 
+/// An integrated clock gate's kind (`clock_gating_integrated_cell`, as written) and its pins.
+#[derive(Clone, Debug)]
+pub struct LibClockGate {
+    pub kind: String,
+    pub clock: String,
+    pub enable: String,
+    pub test: Option<String>,
+}
+
 /// What the IR needs of a library cell, ports in the library's declaration order.
 #[derive(Clone, Debug)]
 pub struct LibCell {
@@ -188,6 +197,8 @@ pub struct LibCell {
     pub dont_use: bool,
     /// Its one `ff` / `latch` group, when it has exactly one (and no bank or `statetable`).
     pub seq: Option<LibSeq>,
+    /// Its gate, when it is an integrated clock gate with one clock and one enable pin.
+    pub clock_gate: Option<LibClockGate>,
     /// Per output bit of a `Target` (its layout: ports in library order, power pins skipped, a
     /// bidirect port both an input and an output), the input bits it depends on combinationally:
     /// those its `function` or `three_state` names, and those with a combinational or three-state

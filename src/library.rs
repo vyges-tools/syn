@@ -7,7 +7,7 @@ use std::sync::Arc;
 use vyges_loom::liberty::{Lib, PortDirection};
 use vyges_slang_lib::elab as fe;
 
-use crate::ir::instance::{LibCell, LibDirection, LibPort, LibSeq};
+use crate::ir::instance::{LibCell, LibClockGate, LibDirection, LibPort, LibSeq};
 
 /// One library's cells, by name (the order its cells are walked in).
 struct Library {
@@ -59,8 +59,29 @@ fn lib_cell(c: &vyges_loom::liberty::Cell) -> LibCell {
         ports,
         dont_use: c.dont_use,
         seq,
+        clock_gate: clock_gate(c),
         comb_deps,
     }
+}
+
+/// The cell as an integrated clock gate. Its clock is the input that is neither the enable nor the
+/// test pin (the library marks those two; `clock_gate_clock_pin` is not kept by the reader).
+fn clock_gate(c: &vyges_loom::liberty::Cell) -> Option<LibClockGate> {
+    let kind = c.clock_gating.as_deref()?.trim().trim_matches('"').to_string();
+    let (mut clock, mut enable, mut test) = (Vec::new(), Vec::new(), Vec::new());
+    for p in c.ports.iter().filter(|p| !p.pwr_gnd && p.direction == PortDirection::Input) {
+        let pin = c.pins.get(&p.name)?;
+        let role = if pin.clock_gate_enable {
+            &mut enable
+        } else if pin.clock_gate_test {
+            &mut test
+        } else {
+            &mut clock
+        };
+        role.push(p.name.clone());
+    }
+    let (1, 1, true) = (clock.len(), enable.len(), test.len() < 2) else { return None };
+    Some(LibClockGate { kind, clock: clock.pop()?, enable: enable.pop()?, test: test.pop() })
 }
 
 /// A port's bit names, least significant first ([`LibPort::bus_bit_name`]).
