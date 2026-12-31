@@ -356,7 +356,8 @@ pub fn insert_clock_gates(g: &mut Graph, libs: &Libraries, options: &Options) ->
 
 /// Clock gates whose enable has become a constant in the steps since: always open, the registers go
 /// back to the clock itself; never open, they keep what they have, which folding constants then
-/// turns into their reset value. How many gates were taken out.
+/// turns into their reset value. How many registers were changed: 0 when there is nothing left to do,
+/// also where such a gate stays because something else than a register reads its clock.
 ///
 /// 🔑 Without gates that clean-up needs nothing: the hold's multiplexer folds away. Behind a gate it
 /// would never be seen, and a register that cannot change would stay in the netlist.
@@ -364,7 +365,7 @@ pub fn settle_clock_gates(g: &mut Graph) -> usize {
     let is_const = |g: &Graph, n: Net| Some(through_buffers(g, n)).filter(|n| *n == Net::ZERO || *n == Net::ONE);
     // the gated clock, the clock it comes from, and whether it is always open
     let mut settled: BTreeMap<Net, (Net, bool)> = BTreeMap::new();
-    let mut gone = Vec::new();
+    let mut changed = 0;
     let ids = g.instance_list();
     for &id in &ids {
         let Kind::Target(cell, inputs) = &g.inst(id).kind else { continue };
@@ -372,10 +373,9 @@ pub fn settle_clock_gates(g: &mut Graph) -> usize {
         let test_off = (0..inputs.len()).all(|i| i == gate.clock_in || i == gate.enable_in || is_const(g, inputs[i]) == Some(Net::ZERO));
         if let (true, Some(e)) = (test_off, is_const(g, inputs[gate.enable_in])) {
             settled.insert(g.output(id)[0], (inputs[gate.clock_in], e == Net::ONE));
-            gone.push(id);
         }
     }
-    if gone.is_empty() {
+    if settled.is_empty() {
         return 0;
     }
     for id in ids {
@@ -387,8 +387,9 @@ pub fn settle_clock_gates(g: &mut Graph) -> usize {
             d.data = g.output(id);
         }
         g.inst_mut(id).kind = Kind::Dff(Box::new(d));
+        changed += 1;
     }
-    gone.len()
+    changed
 }
 
 /// The register's named bits on their new clocks: in place when it is all of them on one, else as

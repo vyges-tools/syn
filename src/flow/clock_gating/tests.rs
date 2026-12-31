@@ -290,7 +290,10 @@ fn gates_with_a_constant_enable_are_taken_out() {
             ins[gate.enable_in] = n;
         }
         ins[0] = test; // CG2's test pin
+        let clock = x.g.output(id)[0];
+        x.g.add(Kind::Output("clock".into(), vec![clock])); // the gate stays: its clock leaves the design
         let settled = settle_clock_gates(&mut x.g);
+        assert_eq!(settle_clock_gates(&mut x.g), 0, "nothing left to do the second time");
         let free = bits_of(&x.g).iter().all(|b| b.1 == x.ck);
         let data: Vec<bool> = bits_of(&x.g).iter().zip(&x.d).map(|(b, d)| if b.0 == *d { true } else { assert_eq!(b.0, b.2); false }).collect();
         (settled, free, data)
